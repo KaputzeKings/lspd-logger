@@ -871,10 +871,13 @@ class SwitchRow(QWidget):
 
 class GrandCalculatorOverlay(QWidget):
     closed = Signal()
+    bodycamActionRequested = Signal(str)
+    openBodycamSettingsRequested = Signal()
 
-    def __init__(self, theme_name=None, parent=None):
+    def __init__(self, theme_name=None, parent=None, bodycam_controller=None):
         super().__init__(parent)
         init_custom_fonts(QApplication.instance())
+        self.bodycam_controller = bodycam_controller
         self.db = load_grandkasten_db()
         self.selected_items = {} # unique_key -> {"item": item, "voluntary": count}
         self.current_category = "Alle"
@@ -969,6 +972,8 @@ class GrandCalculatorOverlay(QWidget):
         super().resizeEvent(event)
         if hasattr(self, 'offenses_grid') and hasattr(self, 'all_card_items'):
             self.filter_offenses()
+        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            self.bodycam_tab.update_layout_for_width(self.width())
 
     def init_ui(self):
         t = self.theme_data
@@ -1125,7 +1130,7 @@ class GrandCalculatorOverlay(QWidget):
 
         # Header Bar with Live Theme Selector
         header = QHBoxLayout()
-        self.title_lbl = QLabel(f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> <span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> <span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds & TOW</span>")
+        self.title_lbl = QLabel(f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> <span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> <span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds, TOW & Bodycam</span>")
         header.addWidget(self.title_lbl)
         header.addStretch()
 
@@ -1210,6 +1215,14 @@ class GrandCalculatorOverlay(QWidget):
         self.tabs.addTab(self.tab_bussgeld, "Bußgeld & Wanteds")
         self.tabs.addTab(self.tab_tow, "TOW Rechner")
         self.tabs.addTab(self.tab_prompter, "Teleprompter & Rechte")
+
+        self.bodycam_tab = None
+        if self.bodycam_controller is not None:
+            from bodycam_ui import BodycamTabWidget
+            self.bodycam_tab = BodycamTabWidget(self.bodycam_controller, self.theme_data, parent=self)
+            self.bodycam_tab.triggerMacroRequested.connect(self._on_bodycam_ui_action)
+            self.bodycam_tab.openSettingsRequested.connect(self.openBodycamSettingsRequested.emit)
+            self.tabs.addTab(self.bodycam_tab, "Bodycam && Galerie")
 
         self.setup_bussgeld_tab()
         self.setup_tow_tab()
@@ -2937,7 +2950,7 @@ class GrandCalculatorOverlay(QWidget):
 
         # Update Title Label
         if hasattr(self, 'title_lbl'):
-            self.title_lbl.setText(f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> <span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> <span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds & TOW</span>")
+            self.title_lbl.setText(f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> <span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> <span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds, TOW & Bodycam</span>")
 
         # Update Theme Combo without triggering signals
         if hasattr(self, 'combo_header_theme') and self.current_theme_name in CALC_THEMES:
@@ -3034,6 +3047,38 @@ class GrandCalculatorOverlay(QWidget):
             self.floating_prompter.update_theme(t)
         if hasattr(self, 'prompter_layout'):
             self.render_prompter_sentences()
+        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            self.bodycam_tab.update_theme(t)
+
+    def _on_bodycam_ui_action(self, action_key):
+        # F12-Fenster sofort ausblenden, damit GTA/FiveM den Fokus für das Chat-Makro zurückbekommt
+        if self.isVisible():
+            self.hide()
+        self.bodycamActionRequested.emit(action_key)
+
+    def refresh_bodycam_gallery(self):
+        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            self.bodycam_tab.refresh_all()
+
+    def show_bodycam_gallery(self, toggle=False):
+        if not hasattr(self, 'bodycam_tab') or self.bodycam_tab is None:
+            return
+        bodycam_idx = self.tabs.indexOf(self.bodycam_tab)
+        if bodycam_idx < 0:
+            return
+        if toggle and self.isVisible() and not getattr(self, '_is_animating_close', False) and self.tabs.currentIndex() == bodycam_idx:
+            self.animate_close()
+            return
+        self.tabs.setCurrentIndex(bodycam_idx)
+        self.bodycam_tab.refresh_all()
+        if not self.isVisible() or getattr(self, '_is_animating_close', False):
+            self.resize_to_screen()
+            self._normal_pos = self.pos()
+            WindowAnimator.animate_open(self, target_opacity=1.0, duration=190, slide_distance=14)
+        else:
+            self.raise_()
+            self.activateWindow()
+        self.bodycam_tab.update_layout_for_width(self.width())
 
     # --- KEY & EVENT HANDLERS ---
     def animate_close(self, on_finished=None):
@@ -3067,5 +3112,8 @@ class GrandCalculatorOverlay(QWidget):
     def show_overlay(self):
         self.resize_to_screen()
         self._normal_pos = self.pos()
+        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            self.bodycam_tab.refresh_all()
+            self.bodycam_tab.update_layout_for_width(self.width())
         WindowAnimator.animate_open(self, target_opacity=1.0, duration=190, slide_distance=14)
         self.search_input.setFocus()

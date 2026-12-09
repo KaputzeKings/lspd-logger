@@ -1,12 +1,32 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.2)
+# 👮‍♂️ LSPD Log Assistent (v1.5.3)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.2)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.3)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
-Ein leistungsstarkes, automatisiertes **Logging-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
+Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset und vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Bodycam-Makros mit automatischen Nachweis-Screenshots & Galerie** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.3
+
+* **1-Knopfdruck Bodycam-Makros (nach offiziellem LSPD Bodycam-Leitfaden):**
+  * Sendet alle vorschriftsmäßigen `/me`- und `/do`-Makros vollautomatisch in den Ingame-Chat (inkl. voller deutscher Umlaute-Unterstützung `ä/ö/ü/ß` & automatischer Modifier-Freigabe):
+    * 🟢 **`ALT + 1` – Aktivierung bei Dienstbeginn:** Bodycam aktivieren & rote Kontrollleuchte prüfen (`/me` + `/do`).
+    * 💾 **`ALT + 2` – Nach einer Situation (Bodycam speichern):** Aufnahmen auf LSPD-Server sichern, Aufnahme läuft weiter (`/me` + `/do`).
+    * 🔴 **`ALT + 3` – Beim Dienstende:** Aufnahmen sichern & Bodycam deaktivieren (`/me` + `/do`).
+    * 👕 **`ALT + 4` – Nach einem Uniformwechsel:** Ordnungsgemäße Funktion der Bodycam prüfen (`/me`).
+* **Automatischer Pflichtnachweis-Screenshot bei jedem Makro:**
+  * Direkt nachdem die Makros im Ingame-Chat gesendet wurden, erstellt die App vollautomatisch einen sauberen Nachweis-Screenshot (ohne Overlay-Störung) und speichert ihn getrennt in `bodycam_screenshots/` (löst das Discord-Log-HUD nicht fälschlich aus).
+  * **Medal-/Clip-Tasten kompatibel:** Alle Hotkeys sind unter *Einstellungen → Bodycam & Makros* per Klick-Recorder frei belegbar und blockieren keine Tasten — du kannst *„Nach Situation (Bodycam speichern)“* direkt auf deine Clip-Taste legen, damit Clip, Chat-Makros & Screenshot gleichzeitig laufen.
+* **Integrierte Bodycam-Galerie mit Bezeichnungen (`F12` Tab 4 · `ALT + G` · System-Tray):**
+  * Zeigt alle gespeicherten Bodycam-Screenshots mit farbigen Kategorie-Badges (`Dienstbeginn`, `Situation gesichert`, `Dienstende`, `Uniformwechsel`), exaktem Zeitstempel und Live-Status (`● BODYCAM AKTIV` / `● BODYCAM INAKTIV`).
+  * Kategorie-Filter mit Live-Zähler, Echtzeit-Suche, eigene Notizen/Bezeichnungen pro Screenshot, **Vollbild-Lightbox** (`←`/`→`), **1-Klick Kopieren ins Clipboard** (für Discord/Beschwerden), Explorer-Shortcut und Löschen.
+  * Inklusive kompakter **24/7-Shop Bodycam-Info** (Selbstzahler & erlaubte Westen: Männlich `1, 2, 4, 6` | Weiblich `1, 2`).
+* **No-AltTab Ingame-Toast:**
+  * Dezente Bestätigungsmeldung am oberen Bildschirmrand (`WS_EX_NOACTIVATE` & `WS_EX_TRANSPARENT`) nach gespeichertem Screenshot — ohne Fokus- oder Audioverlust im Spiel.
 
 ---
 
@@ -175,8 +195,13 @@ Mit einem Tastendruck auf **[F12]** öffnet sich der Rechner direkt über dem Sp
 
 | Taste | Funktion |
 | :--- | :--- |
-| **`F12`** | Bußgeld-, Wanteds- & TOW-Rechner öffnen / schließen |
+| **`F12`** | Bußgeld-, Wanteds-, TOW-Rechner & Bodycam-Galerie öffnen / schließen |
 | **`F10`** | Teleprompter & Rechtebelehrung (Automatischer Auto-Play & Auto-Close) |
+| **`ALT + 1`** | 🟢 Bodycam-Makros **Dienstbeginn** senden + Auto-Screenshot *(frei belegbar)* |
+| **`ALT + 2`** | 💾 Bodycam-Makros **Nach Situation (Speichern)** senden + Auto-Screenshot *(frei belegbar)* |
+| **`ALT + 3`** | 🔴 Bodycam-Makros **Dienstende** senden + Auto-Screenshot *(frei belegbar)* |
+| **`ALT + 4`** | 👕 Bodycam-Makro **Uniformwechsel** senden + Auto-Screenshot *(frei belegbar)* |
+| **`ALT + G`** | 🖼️ **Bodycam-Galerie** direkt öffnen / schließen *(frei belegbar)* |
 | **`1` bis `7`** | Screenshot-Kategorie auswählen (wenn HUD aktiv ist) |
 | **`Z`** | Tages-Zwischenstand manuell an Discord senden |
 | **`ESC`** | Rechner, Teleprompter oder Screenshot-Overlay schließen |

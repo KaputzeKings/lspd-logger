@@ -1,0 +1,1361 @@
+import os
+import ctypes
+import subprocess
+
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QDialog, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
+    QFrame, QGridLayout, QLineEdit, QScrollArea, QMessageBox, QComboBox, QSizePolicy,
+    QInputDialog
+)
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize
+from PySide6.QtGui import QPixmap, QColor, QPainter, QIcon, QImage, QKeyEvent
+
+from window_animator import WindowAnimator
+from bodycam_manager import (
+    BODYCAM_ACTIONS, BODYCAM_ACTION_ORDER, BODYCAM_247_INFO,
+    VK_TO_KEYNAME, MODIFIER_VKS, MODIFIER_ORDER,
+    normalize_hotkey_str, format_hotkey_display
+)
+
+
+def _create_dot_icon(hex_color, size=9):
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(hex_color))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(1, 1, size - 2, size - 2)
+    p.end()
+    return QIcon(pix)
+
+
+def _copy_image_file_to_clipboard(filepath):
+    if not filepath or not os.path.isfile(filepath):
+        return False
+    img = QImage(filepath)
+    if img.isNull():
+        return False
+    QApplication.clipboard().setImage(img)
+    return True
+
+
+def _reveal_in_explorer(filepath):
+    if not filepath:
+        return
+    try:
+        if os.path.isfile(filepath):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(filepath)])
+        elif os.path.isdir(filepath):
+            os.startfile(filepath)
+    except Exception:
+        pass
+
+
+# =============================================================================
+# 1. INGAME TOAST HUD (FIVEM/RAGEMP NO-ALTTAB & CLICK-THROUGH)
+# =============================================================================
+
+class BodycamToastHUD(QWidget):
+    """
+    Dezente Status-Meldung am oberen Bildschirmrand bei Bodycam-Makros.
+    Nutzt native Win32 WS_EX_NOACTIVATE + WS_EX_TRANSPARENT Flags:
+    Kein Fokusverlust, kein Audio-Abbruch, Klicks gehen direkt durchs Spiel.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._no_activate = True
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self._animate_hide)
+        self._init_ui()
+
+    def _init_ui(self):
+        self.setWindowFlags(
+            Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+
+        try:
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOPMOST = 0x00000008
+            WS_EX_TOOLWINDOW = 0x00000080
+            old_style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ctypes.windll.user32.SetWindowLongW(
+                hwnd, GWL_EXSTYLE,
+                old_style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+            )
+        except Exception:
+            pass
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 6, 6, 6)
+
+        self.pill = QFrame()
+        self.pill.setObjectName("toastPill")
+        self.pill.setStyleSheet("""
+            QFrame#toastPill {
+                background-color: rgba(16, 16, 20, 238);
+                border: 1px solid #2a2a35;
+                border-radius: 12px;
+            }
+        """)
+        lay = QHBoxLayout(self.pill)
+        lay.setContentsMargins(14, 10, 16, 10)
+        lay.setSpacing(10)
+
+        self.dot_lbl = QLabel()
+        self.dot_lbl.setFixedSize(10, 10)
+        lay.addWidget(self.dot_lbl)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(2)
+        self.title_lbl = QLabel("Bodycam")
+        self.title_lbl.setStyleSheet("color: #f4f4f5; font-size: 12px; font-weight: 700; background: transparent;")
+        self.sub_lbl = QLabel("")
+        self.sub_lbl.setStyleSheet("color: #a1a1aa; font-size: 11px; font-weight: 500; background: transparent;")
+        text_col.addWidget(self.title_lbl)
+        text_col.addWidget(self.sub_lbl)
+        lay.addLayout(text_col)
+
+        outer.addWidget(self.pill)
+
+    def show_toast(self, title, subtitle, accent_color="#4bd4a3", duration_ms=3600):
+        self.dot_lbl.setStyleSheet(
+            f"background-color: {accent_color}; border-radius: 5px; border: none;"
+        )
+        self.pill.setStyleSheet(f"""
+            QFrame#toastPill {{
+                background-color: rgba(14, 14, 18, 240);
+                border: 1px solid {accent_color};
+                border-radius: 12px;
+            }}
+        """)
+        self.title_lbl.setText(str(title))
+        self.sub_lbl.setText(str(subtitle))
+        self.adjustSize()
+
+        screen = QApplication.primaryScreen()
+        if screen:
+            geo = screen.availableGeometry()
+            x = geo.x() + (geo.width() - self.width()) // 2
+            y = geo.y() + 24
+            self._normal_pos = QPoint(x, y)
+            self.move(self._normal_pos)
+
+        self._hide_timer.stop()
+        if not self.isVisible() or getattr(self, "_is_animating_close", False):
+            WindowAnimator.animate_open(
+                self, target_opacity=0.96, duration=150, slide_distance=-8, no_activate=True
+            )
+            try:
+                hwnd = int(self.winId())
+                HWND_TOPMOST = -1
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_NOACTIVATE = 0x0010
+                SWP_SHOWWINDOW = 0x0040
+                ctypes.windll.user32.SetWindowPos(
+                    hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                )
+            except Exception:
+                pass
+        else:
+            self.setWindowOpacity(0.96)
+
+        self._hide_timer.start(duration_ms)
+
+    def _animate_hide(self):
+        if self.isVisible():
+            WindowAnimator.animate_close(self, on_finished=self.hide, duration=140, slide_distance=-6)
+
+
+# =============================================================================
+# 2. HOTKEY RECORDER BUTTON (FÜR EINSTELLUNGEN)
+# =============================================================================
+
+class HotkeyRecorderButton(QPushButton):
+    hotkeyChanged = Signal(str)
+
+    def __init__(self, initial_hotkey="", parent=None):
+        super().__init__(parent)
+        self._hotkey = normalize_hotkey_str(initial_hotkey)
+        self._recording = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumWidth(155)
+        self.clicked.connect(self._start_recording)
+        self._refresh_label()
+
+    def hotkey(self):
+        return self._hotkey
+
+    def setHotkey(self, hk):
+        self._hotkey = normalize_hotkey_str(hk)
+        self._recording = False
+        self._refresh_label()
+
+    def _start_recording(self):
+        self._recording = True
+        self.setText("Taste drücken... (ESC = Abbruch)")
+        self.setStyleSheet("""
+            QPushButton {
+                background-color: #1e293b;
+                color: #38bdf8;
+                border: 1px solid #38bdf8;
+                border-radius: 8px;
+                padding: 7px 12px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+        """)
+        self.setFocus(Qt.OtherFocusReason)
+
+    def _refresh_label(self):
+        disp = format_hotkey_display(self._hotkey)
+        self.setText(disp)
+        if self._hotkey:
+            self.setStyleSheet("""
+                QPushButton {
+                    background-color: #16161c;
+                    color: #f4f4f5;
+                    border: 1px solid #2e2e3a;
+                    border-radius: 8px;
+                    padding: 7px 12px;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+                QPushButton:hover {
+                    background-color: #21212a;
+                    border-color: #4bd4a3;
+                    color: #ffffff;
+                }
+            """)
+        else:
+            self.setStyleSheet("""
+                QPushButton {
+                    background-color: #121216;
+                    color: #71717a;
+                    border: 1px dashed #2a2a35;
+                    border-radius: 8px;
+                    padding: 7px 12px;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                QPushButton:hover {
+                    border-color: #52525b;
+                    color: #d4d4d8;
+                }
+            """)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if not self._recording:
+            super().keyPressEvent(event)
+            return
+
+        event.accept()
+        qt_key = event.key()
+
+        if qt_key == Qt.Key_Escape:
+            self._recording = False
+            self._refresh_label()
+            return
+
+        if qt_key in (Qt.Key_Backspace, Qt.Key_Delete) and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier)):
+            self._hotkey = ""
+            self._recording = False
+            self._refresh_label()
+            self.hotkeyChanged.emit("")
+            return
+
+        vk = int(event.nativeVirtualKey())
+        if vk in MODIFIER_VKS or qt_key in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta, Qt.Key_AltGr):
+            # Warte auf die eigentliche Haupttaste
+            return
+
+        kname = VK_TO_KEYNAME.get(vk)
+        if not kname:
+            # Fallback über Qt-Key
+            if Qt.Key_F1 <= qt_key <= Qt.Key_F12:
+                kname = f"f{qt_key - Qt.Key_F1 + 1}"
+            elif Qt.Key_A <= qt_key <= Qt.Key_Z:
+                kname = chr(ord("a") + (qt_key - Qt.Key_A))
+            elif Qt.Key_0 <= qt_key <= Qt.Key_9:
+                kname = str(qt_key - Qt.Key_0)
+
+        if not kname:
+            return
+
+        mods = set()
+        qmods = event.modifiers()
+        if qmods & Qt.ControlModifier:
+            mods.add("ctrl")
+        if qmods & Qt.AltModifier:
+            mods.add("alt")
+        if qmods & Qt.ShiftModifier:
+            mods.add("shift")
+
+        ordered_mods = [m for m in MODIFIER_ORDER if m in mods]
+        combo = "+".join(ordered_mods + [kname])
+        self._hotkey = normalize_hotkey_str(combo)
+        self._recording = False
+        self._refresh_label()
+        self.hotkeyChanged.emit(self._hotkey)
+
+    def focusOutEvent(self, event):
+        if self._recording:
+            self._recording = False
+            self._refresh_label()
+        super().focusOutEvent(event)
+
+
+# =============================================================================
+# 3. LIGHTBOX / VOLLBILD-VORSCHAU FÜR GALERIE-SCREENSHOTS
+# =============================================================================
+
+class ScreenshotPreviewDialog(QDialog):
+    entryChanged = Signal()
+
+    def __init__(self, store, entries, start_index=0, theme_data=None, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.entries = list(entries)
+        self.index = max(0, min(start_index, len(self.entries) - 1)) if self.entries else 0
+        self.t = theme_data or {
+            "bg": "#0c0c0e", "surface": "#121216", "card_bg": "#16161b",
+            "border": "#23232b", "border_subtle": "#27272f",
+            "text": "#f4f4f5", "text_muted": "#a1a1aa", "accent": "#4bd4a3"
+        }
+        self._full_pixmap = None
+
+        self.setWindowTitle("Bodycam-Nachweis · Vollbildvorschau")
+        self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.Dialog)
+        self.resize(1020, 720)
+        self.setMinimumSize(680, 480)
+        self._init_ui()
+        self._load_current()
+
+    def _init_ui(self):
+        t = self.t
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {t['bg']};
+                color: {t['text']};
+            }}
+            QLabel {{
+                color: {t['text']};
+                background: transparent;
+            }}
+            QLineEdit, QComboBox {{
+                background-color: {t['surface']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+                padding: 7px 10px;
+                font-size: 12px;
+            }}
+            QLineEdit:focus, QComboBox:focus {{
+                border: 1px solid {t['accent']};
+            }}
+            QPushButton {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+                padding: 7px 14px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #21212a;
+                border-color: {t['accent']};
+            }}
+        """)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        # Header
+        hdr = QHBoxLayout()
+        self.badge_lbl = QLabel()
+        hdr.addWidget(self.badge_lbl)
+
+        self.time_lbl = QLabel()
+        self.time_lbl.setStyleSheet(f"color: {t['text_muted']}; font-size: 12px; font-weight: 600;")
+        hdr.addWidget(self.time_lbl)
+
+        self.counter_lbl = QLabel()
+        self.counter_lbl.setStyleSheet("color: #71717a; font-size: 11px;")
+        hdr.addWidget(self.counter_lbl)
+
+        hdr.addStretch()
+
+        self.btn_prev = QPushButton("← Vorheriges")
+        self.btn_prev.clicked.connect(self._go_prev)
+        hdr.addWidget(self.btn_prev)
+
+        self.btn_next = QPushButton("Nächstes →")
+        self.btn_next.clicked.connect(self._go_next)
+        hdr.addWidget(self.btn_next)
+
+        lay.addLayout(hdr)
+
+        # Image Canvas
+        self.img_frame = QFrame()
+        self.img_frame.setStyleSheet(f"""
+            QFrame {{
+                background-color: #08080a;
+                border: 1px solid {t['border']};
+                border-radius: 10px;
+            }}
+        """)
+        img_lay = QVBoxLayout(self.img_frame)
+        img_lay.setContentsMargins(6, 6, 6, 6)
+
+        self.img_lbl = QLabel()
+        self.img_lbl.setAlignment(Qt.AlignCenter)
+        self.img_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.img_lbl.setMinimumHeight(320)
+        img_lay.addWidget(self.img_lbl)
+        lay.addWidget(self.img_frame, 1)
+
+        # Macro info box
+        self.macro_lbl = QLabel()
+        self.macro_lbl.setWordWrap(True)
+        self.macro_lbl.setStyleSheet(f"""
+            background-color: {t['surface']};
+            border: 1px solid {t['border_subtle']};
+            border-radius: 8px;
+            padding: 8px 12px;
+            color: #d4d4d8;
+            font-size: 11px;
+            font-family: Consolas, monospace;
+        """)
+        lay.addWidget(self.macro_lbl)
+
+        # Edit Bezeichnung / Kategorie Row
+        edit_row = QHBoxLayout()
+        edit_row.setSpacing(8)
+
+        lbl_cat = QLabel("Kategorie:")
+        lbl_cat.setStyleSheet(f"color: {t['text_muted']}; font-size: 11px; font-weight: 600;")
+        edit_row.addWidget(lbl_cat)
+
+        self.cat_combo = QComboBox()
+        self.cat_combo.setFixedWidth(185)
+        for ak in BODYCAM_ACTION_ORDER:
+            meta = BODYCAM_ACTIONS[ak]
+            self.cat_combo.addItem(_create_dot_icon(meta["color"]), meta["short_label"], ak)
+        self.cat_combo.currentIndexChanged.connect(self._on_category_changed)
+        edit_row.addWidget(self.cat_combo)
+
+        lbl_note = QLabel("Bezeichnung / Notiz:")
+        lbl_note.setStyleSheet(f"color: {t['text_muted']}; font-size: 11px; font-weight: 600;")
+        edit_row.addWidget(lbl_note)
+
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("z. B. Streife Vinewood, TV #12345, Dienstbeginn Schicht 1...")
+        self.note_input.returnPressed.connect(self._save_note)
+        edit_row.addWidget(self.note_input, 1)
+
+        self.btn_save_note = QPushButton("Notiz speichern")
+        self.btn_save_note.setStyleSheet("""
+            QPushButton {
+                background-color: #4bd4a3;
+                color: #0c0c0e;
+                border: none;
+                border-radius: 8px;
+                padding: 7px 14px;
+                font-size: 12px;
+                font-weight: 700;
+            }
+            QPushButton:hover { background-color: #34d399; }
+        """)
+        self.btn_save_note.clicked.connect(self._save_note)
+        edit_row.addWidget(self.btn_save_note)
+
+        lay.addLayout(edit_row)
+
+        # Bottom Actions Row
+        act_row = QHBoxLayout()
+        act_row.setSpacing(8)
+
+        self.btn_copy = QPushButton("Bild in Zwischenablage kopieren")
+        self.btn_copy.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(75, 212, 163, 0.14);
+                color: #4bd4a3;
+                border: 1px solid rgba(75, 212, 163, 0.4);
+                border-radius: 8px;
+                padding: 8px 16px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                background-color: rgba(75, 212, 163, 0.25);
+            }
+        """)
+        self.btn_copy.clicked.connect(self._copy_image)
+        act_row.addWidget(self.btn_copy)
+
+        self.btn_folder = QPushButton("Im Explorer anzeigen")
+        self.btn_folder.clicked.connect(self._open_explorer)
+        act_row.addWidget(self.btn_folder)
+
+        act_row.addStretch()
+
+        self.btn_delete = QPushButton("Screenshot löschen")
+        self.btn_delete.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(239, 68, 68, 0.12);
+                color: #f87171;
+                border: 1px solid rgba(239, 68, 68, 0.35);
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                background-color: rgba(239, 68, 68, 0.24);
+            }
+        """)
+        self.btn_delete.clicked.connect(self._delete_current)
+        act_row.addWidget(self.btn_delete)
+
+        self.btn_close = QPushButton("Schließen")
+        self.btn_close.clicked.connect(self.accept)
+        act_row.addWidget(self.btn_close)
+
+        lay.addLayout(act_row)
+
+    def _current_entry(self):
+        if not self.entries or not (0 <= self.index < len(self.entries)):
+            return None
+        return self.entries[self.index]
+
+    def _load_current(self):
+        entry = self._current_entry()
+        if not entry:
+            self.accept()
+            return
+
+        ak = entry.get("action_key", "situation")
+        meta = BODYCAM_ACTIONS.get(ak, BODYCAM_ACTIONS["situation"])
+        color = entry.get("color") or meta["color"]
+
+        self.badge_lbl.setText(f"● {entry.get('short_label', meta['short_label']).upper()}")
+        self.badge_lbl.setStyleSheet(f"""
+            background-color: rgba(255, 255, 255, 0.05);
+            color: {color};
+            border: 1px solid {color};
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 11px;
+            font-weight: 800;
+        """)
+        self.time_lbl.setText(f"{entry.get('display_time', '')}   ·   {entry.get('filename', '')}")
+        self.counter_lbl.setText(f"({self.index + 1} / {len(self.entries)})")
+
+        self.btn_prev.setEnabled(self.index > 0)
+        self.btn_next.setEnabled(self.index < len(self.entries) - 1)
+
+        self.cat_combo.blockSignals(True)
+        for i in range(self.cat_combo.count()):
+            if self.cat_combo.itemData(i) == ak:
+                self.cat_combo.setCurrentIndex(i)
+                break
+        self.cat_combo.blockSignals(False)
+
+        self.note_input.setText(entry.get("note", ""))
+
+        macros = entry.get("macros") or meta["default_macros"]
+        self.macro_lbl.setText("\n".join(macros))
+
+        fpath = self.store.get_filepath(entry)
+        self._full_pixmap = QPixmap(fpath) if os.path.isfile(fpath) else QPixmap()
+        self._render_pixmap()
+
+    def _render_pixmap(self):
+        if self._full_pixmap and not self._full_pixmap.isNull():
+            target_size = self.img_lbl.size()
+            if target_size.width() < 100 or target_size.height() < 100:
+                target_size = QSize(940, 440)
+            scaled = self._full_pixmap.scaled(
+                target_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
+            )
+            self.img_lbl.setPixmap(scaled)
+        else:
+            self.img_lbl.setText("Bilddatei nicht gefunden.")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._render_pixmap()
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if not self.note_input.hasFocus():
+            if event.key() == Qt.Key_Left:
+                self._go_prev()
+                return
+            if event.key() == Qt.Key_Right:
+                self._go_next()
+                return
+        super().keyPressEvent(event)
+
+    def _go_prev(self):
+        if self.index > 0:
+            self.index -= 1
+            self._load_current()
+
+    def _go_next(self):
+        if self.index < len(self.entries) - 1:
+            self.index += 1
+            self._load_current()
+
+    def _on_category_changed(self):
+        entry = self._current_entry()
+        if not entry:
+            return
+        new_ak = self.cat_combo.currentData()
+        updated = self.store.update_action(entry["id"], new_ak)
+        if updated:
+            self.entries[self.index] = updated
+            self._load_current()
+            self.entryChanged.emit()
+
+    def _save_note(self):
+        entry = self._current_entry()
+        if not entry:
+            return
+        updated = self.store.update_note(entry["id"], self.note_input.text())
+        if updated:
+            self.entries[self.index] = updated
+            self.btn_save_note.setText("Gespeichert ✓")
+            QTimer.singleShot(1400, lambda: self.btn_save_note.setText("Notiz speichern"))
+            self.entryChanged.emit()
+
+    def _copy_image(self):
+        entry = self._current_entry()
+        if not entry:
+            return
+        if _copy_image_file_to_clipboard(self.store.get_filepath(entry)):
+            self.btn_copy.setText("Kopiert ✓ (Ctrl+V in Discord)")
+            QTimer.singleShot(1800, lambda: self.btn_copy.setText("Bild in Zwischenablage kopieren"))
+
+    def _open_explorer(self):
+        entry = self._current_entry()
+        if entry:
+            _reveal_in_explorer(self.store.get_filepath(entry))
+
+    def _delete_current(self):
+        entry = self._current_entry()
+        if not entry:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Screenshot löschen?",
+            f"Soll der Bodycam-Nachweis\n\n{entry.get('short_label')} ({entry.get('display_time')})\n\nwirklich endgültig gelöscht werden?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
+        if ans == QMessageBox.Yes:
+            if self.store.delete_entry(entry["id"]):
+                self.entries.pop(self.index)
+                self.entryChanged.emit()
+                if not self.entries:
+                    self.accept()
+                else:
+                    self.index = min(self.index, len(self.entries) - 1)
+                    self._load_current()
+
+
+# =============================================================================
+# 4. GALERIE-KARTE FÜR EINZELNEN SCREENSHOT
+# =============================================================================
+
+class BodycamScreenshotCard(QFrame):
+    openRequested = Signal(str)
+    copyRequested = Signal(str)
+    noteRequested = Signal(str)
+    deleteRequested = Signal(str)
+
+    def __init__(self, entry, filepath, theme_data, parent=None):
+        super().__init__(parent)
+        self.entry = entry
+        self.entry_id = entry["id"]
+        self.filepath = filepath
+        self.t = theme_data
+
+        self.setObjectName("bcCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._init_ui()
+
+    def _init_ui(self):
+        t = self.t
+        ak = self.entry.get("action_key", "situation")
+        meta = BODYCAM_ACTIONS.get(ak, BODYCAM_ACTIONS["situation"])
+        color = self.entry.get("color") or meta["color"]
+
+        self.setStyleSheet(f"""
+            QFrame#bcCard {{
+                background-color: {t['card_bg']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 10px;
+            }}
+            QFrame#bcCard:hover {{
+                border: 1px solid {color};
+                background-color: #1a1a22;
+            }}
+        """)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(7)
+
+        # Thumbnail
+        self.thumb = QLabel()
+        self.thumb.setFixedHeight(138)
+        self.thumb.setAlignment(Qt.AlignCenter)
+        self.thumb.setStyleSheet("""
+            background-color: #09090c;
+            border: 1px solid #1f1f27;
+            border-radius: 7px;
+            color: #52525b;
+            font-size: 11px;
+        """)
+        if os.path.isfile(self.filepath):
+            pix = QPixmap(self.filepath)
+            if not pix.isNull():
+                self.thumb.setPixmap(pix.scaled(280, 134, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            else:
+                self.thumb.setText("Vorschau nicht verfügbar")
+        else:
+            self.thumb.setText("Datei fehlt")
+        lay.addWidget(self.thumb)
+
+        # Badge + Timestamp row
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(6)
+
+        badge = QLabel(f"● {self.entry.get('short_label', meta['short_label'])}")
+        badge.setStyleSheet(f"""
+            color: {color};
+            background-color: rgba(255, 255, 255, 0.04);
+            border: 1px solid {color};
+            border-radius: 5px;
+            padding: 2px 7px;
+            font-size: 10px;
+            font-weight: 700;
+        """)
+        meta_row.addWidget(badge)
+        meta_row.addStretch()
+
+        ts_lbl = QLabel(self.entry.get("display_time", ""))
+        ts_lbl.setStyleSheet("color: #71717a; font-size: 10px; font-weight: 600; background: transparent;")
+        meta_row.addWidget(ts_lbl)
+        lay.addLayout(meta_row)
+
+        # Designation / Note
+        note_text = (self.entry.get("note") or "").strip()
+        if note_text:
+            title_lbl = QLabel(note_text)
+            title_lbl.setStyleSheet(f"color: {t['text']}; font-size: 12px; font-weight: 700; background: transparent;")
+        else:
+            title_lbl = QLabel(self.entry.get("title", meta["title"]))
+            title_lbl.setStyleSheet(f"color: {t['text_muted']}; font-size: 11px; font-weight: 600; background: transparent;")
+        title_lbl.setWordWrap(False)
+        title_lbl.setToolTip(note_text or self.entry.get("title", ""))
+        lay.addWidget(title_lbl)
+
+        # Action Buttons
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(5)
+
+        mini_btn_css = f"""
+            QPushButton {{
+                background-color: {t['surface']};
+                color: {t['text_muted']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 6px;
+                padding: 4px 8px;
+                font-size: 10px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #23232e;
+                color: #ffffff;
+                border-color: {color};
+            }}
+        """
+
+        btn_view = QPushButton("Ansehen")
+        btn_view.setStyleSheet(mini_btn_css)
+        btn_view.clicked.connect(lambda: self.openRequested.emit(self.entry_id))
+        btn_row.addWidget(btn_view, 1)
+
+        self.btn_copy = QPushButton("Kopieren")
+        self.btn_copy.setStyleSheet(mini_btn_css)
+        self.btn_copy.clicked.connect(self._on_copy)
+        btn_row.addWidget(self.btn_copy, 1)
+
+        btn_note = QPushButton("Notiz")
+        btn_note.setStyleSheet(mini_btn_css)
+        btn_note.clicked.connect(lambda: self.noteRequested.emit(self.entry_id))
+        btn_row.addWidget(btn_note)
+
+        btn_del = QPushButton("X")
+        btn_del.setFixedWidth(28)
+        btn_del.setToolTip("Screenshot löschen")
+        btn_del.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {t['surface']};
+                color: #71717a;
+                border: 1px solid {t['border_subtle']};
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 10px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(239, 68, 68, 0.22);
+                color: #f87171;
+                border-color: #ef4444;
+            }}
+        """)
+        btn_del.clicked.connect(lambda: self.deleteRequested.emit(self.entry_id))
+        btn_row.addWidget(btn_del)
+
+        lay.addLayout(btn_row)
+
+    def _on_copy(self):
+        self.copyRequested.emit(self.entry_id)
+        self.btn_copy.setText("Kopiert ✓")
+        QTimer.singleShot(1400, lambda: self.btn_copy.setText("Kopieren"))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.openRequested.emit(self.entry_id)
+        super().mousePressEvent(event)
+
+
+# =============================================================================
+# 5. HAUPT-TAB: BODYCAM-STEUERUNG & SCREENSHOT-GALERIE (FÜR F12 + ALT+G + TRAY)
+# =============================================================================
+
+class BodycamTabWidget(QWidget):
+    """
+    4. Tab im F12-Fenster (und direkt per Alt+G / Tray erreichbar):
+    - Live Bodycam-Status (Aktiv / Inaktiv)
+    - 4 Schnellaktions-Karten (Dienstbeginn, Nach Situation, Dienstende, Uniformwechsel)
+    - 24/7-Shop Bodycam-Hinweis (Westen M/W)
+    - Vollständige, filter- & durchsuchbare Screenshot-Galerie mit Bezeichnungen
+    """
+    triggerMacroRequested = Signal(str)
+    openSettingsRequested = Signal()
+
+    def __init__(self, controller, theme_data, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.store = controller.store
+        self.t = theme_data
+        self.current_filter = "alle"
+        self.current_cols = 3
+        self._filter_buttons = {}
+        self._action_hotkey_labels = {}
+        self._action_macro_labels = {}
+        self._action_cards = {}
+        self._filtered_entries = []
+
+        self._init_ui()
+        self.refresh_all()
+
+    def _init_ui(self):
+        t = self.t
+        self.setStyleSheet("background: transparent; border: none;")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(2, 8, 2, 2)
+        root.setSpacing(10)
+
+        # --- TOP STATUS & TOOLBAR BAR ---
+        self.top_bar_frame = QFrame()
+        self.top_bar_frame.setObjectName("topBarFrame")
+        top_lay = QHBoxLayout(self.top_bar_frame)
+        top_lay.setContentsMargins(12, 9, 12, 9)
+        top_lay.setSpacing(8)
+
+        self.status_pill = QLabel("● BODYCAM INAKTIV")
+        top_lay.addWidget(self.status_pill)
+
+        self.status_sub = QLabel("")
+        self.status_sub.setStyleSheet("color: #71717a; font-size: 11px; background: transparent; border: none;")
+        top_lay.addWidget(self.status_sub)
+
+        top_lay.addStretch()
+
+        self.btn_manual_ss = QPushButton("Manueller Screenshot")
+        self.btn_manual_ss.setCursor(Qt.PointingHandCursor)
+        self.btn_manual_ss.setToolTip("Erstellt sofort einen Screenshot für die Galerie (ohne Chat-Makros)")
+        self.btn_manual_ss.clicked.connect(self._take_manual_screenshot)
+        top_lay.addWidget(self.btn_manual_ss)
+
+        self.btn_open_folder = QPushButton("Ordner öffnen")
+        self.btn_open_folder.setCursor(Qt.PointingHandCursor)
+        self.btn_open_folder.clicked.connect(lambda: _reveal_in_explorer(self.store.screenshots_dir))
+        top_lay.addWidget(self.btn_open_folder)
+
+        self.btn_open_settings = QPushButton("Hotkeys && Makros")
+        self.btn_open_settings.setCursor(Qt.PointingHandCursor)
+        self.btn_open_settings.clicked.connect(self.openSettingsRequested.emit)
+        top_lay.addWidget(self.btn_open_settings)
+
+        root.addWidget(self.top_bar_frame)
+
+        # --- 4 BODYCAM MAKRO-KARTEN ---
+        self.actions_grid = QGridLayout()
+        self.actions_grid.setSpacing(8)
+        for idx, ak in enumerate(BODYCAM_ACTION_ORDER):
+            meta = BODYCAM_ACTIONS[ak]
+            card = self._build_action_card(meta)
+            self._action_cards[ak] = card
+            self.actions_grid.addWidget(card, 0, idx)
+        root.addLayout(self.actions_grid)
+
+        # --- 24/7-SHOP HINWEIS-BANNER ---
+        self.info_247_frame = QFrame()
+        self.info_247_frame.setObjectName("info247Frame")
+        info_lay = QHBoxLayout(self.info_247_frame)
+        info_lay.setContentsMargins(12, 8, 12, 8)
+        info_lay.setSpacing(10)
+
+        male_str = ", ".join(BODYCAM_247_INFO["male_vests"])
+        female_str = ", ".join(BODYCAM_247_INFO["female_vests"])
+        self.info_247_lbl = QLabel(
+            f"<b style='color:#f7bd2e;'>24/7-Shop Bodycam (Selbstzahler):</b> "
+            f"<span style='color:#a1a1aa;'>Nicht von der Orga gestellt. Westen die nicht verdecken:</span> "
+            f"<b style='color:#e4e4e7;'>Männlich:</b> <span style='color:#4bd4a3; font-weight:700;'>{male_str}</span> "
+            f"<span style='color:#52525b;'>|</span> "
+            f"<b style='color:#e4e4e7;'>Weiblich:</b> <span style='color:#ec5ba3; font-weight:700;'>{female_str}</span>"
+        )
+        self.info_247_lbl.setStyleSheet("background: transparent; border: none; font-size: 11px;")
+        self.info_247_lbl.setWordWrap(True)
+        info_lay.addWidget(self.info_247_lbl)
+        root.addWidget(self.info_247_frame)
+
+        # --- GALERIE FILTER & SUCHZEILE ---
+        gal_toolbar = QHBoxLayout()
+        gal_toolbar.setSpacing(6)
+
+        filter_defs = [
+            ("alle", "Alle", "#d4d4d8"),
+            ("dienstbeginn", "Dienstbeginn", BODYCAM_ACTIONS["dienstbeginn"]["color"]),
+            ("situation", "Situation gesichert", BODYCAM_ACTIONS["situation"]["color"]),
+            ("dienstende", "Dienstende", BODYCAM_ACTIONS["dienstende"]["color"]),
+            ("uniformwechsel", "Uniformwechsel", BODYCAM_ACTIONS["uniformwechsel"]["color"]),
+        ]
+        for fkey, flabel, fcol in filter_defs:
+            btn = QPushButton(f" {flabel}")
+            btn.setIcon(_create_dot_icon(fcol, 8))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(lambda checked=False, k=fkey: self.set_filter(k))
+            self._filter_buttons[fkey] = (btn, flabel, fcol)
+            gal_toolbar.addWidget(btn)
+
+        gal_toolbar.addStretch()
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Galerie durchsuchen (Bezeichnung, Datum, Notiz)...")
+        self.search_input.setFixedWidth(250)
+        self.search_input.textChanged.connect(self.refresh_gallery)
+        gal_toolbar.addWidget(self.search_input)
+
+        root.addLayout(gal_toolbar)
+
+        # --- SCROLLBARE SCREENSHOT-GALERIE ---
+        self.gallery_scroll = QScrollArea()
+        self.gallery_scroll.setWidgetResizable(True)
+        self.gallery_scroll.setFrameShape(QFrame.NoFrame)
+
+        self.gallery_container = QWidget()
+        self.gallery_grid = QGridLayout(self.gallery_container)
+        self.gallery_grid.setContentsMargins(2, 4, 6, 8)
+        self.gallery_grid.setSpacing(10)
+        self.gallery_grid.setAlignment(Qt.AlignTop)
+
+        self.gallery_scroll.setWidget(self.gallery_container)
+        root.addWidget(self.gallery_scroll, 1)
+
+        self.update_theme(t)
+
+    def _build_action_card(self, meta):
+        ak = meta["key"]
+        color = meta["color"]
+
+        card = QFrame()
+        card.setObjectName(f"actionCard_{ak}")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(11, 10, 11, 10)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+
+        title = QLabel(f"<span style='color:{color};'>●</span> <b>{meta['short_label']}</b>")
+        title.setStyleSheet("font-size: 12px; color: #f4f4f5; background: transparent;")
+        top.addWidget(title)
+        top.addStretch()
+
+        hk_lbl = QLabel("")
+        hk_lbl.setStyleSheet(f"""
+            background-color: rgba(255, 255, 255, 0.06);
+            color: {color};
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 5px;
+            padding: 2px 6px;
+            font-size: 10px;
+            font-weight: 700;
+        """)
+        self._action_hotkey_labels[ak] = hk_lbl
+        top.addWidget(hk_lbl)
+        lay.addLayout(top)
+
+        macro_lbl = QLabel("")
+        macro_lbl.setWordWrap(True)
+        macro_lbl.setStyleSheet("color: #71717a; font-size: 10px; background: transparent;")
+        macro_lbl.setFixedHeight(32)
+        self._action_macro_labels[ak] = macro_lbl
+        lay.addWidget(macro_lbl)
+
+        btn = QPushButton("Ausführen + Screenshot")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.04);
+                color: {color};
+                border: 1px solid {color};
+                border-radius: 7px;
+                padding: 5px 10px;
+                font-size: 11px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: {color};
+                color: #0c0c0e;
+            }}
+        """)
+        btn.clicked.connect(lambda checked=False, k=ak: self.triggerMacroRequested.emit(k))
+        lay.addWidget(btn)
+
+        return card
+
+    def update_theme(self, theme_data):
+        self.t = theme_data
+        t = self.t
+
+        self.top_bar_frame.setStyleSheet(f"""
+            QFrame#topBarFrame {{
+                background-color: {t['surface']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 10px;
+            }}
+        """)
+        self.info_247_frame.setStyleSheet(f"""
+            QFrame#info247Frame {{
+                background-color: {t['surface']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+            }}
+        """)
+        toolbar_btn_css = f"""
+            QPushButton {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 7px;
+                padding: 5px 11px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #21212b;
+                border-color: {t['accent']};
+                color: #ffffff;
+            }}
+        """
+        self.btn_manual_ss.setStyleSheet(toolbar_btn_css)
+        self.btn_open_folder.setStyleSheet(toolbar_btn_css)
+        self.btn_open_settings.setStyleSheet(toolbar_btn_css)
+
+        self.search_input.setStyleSheet(f"""
+            QLineEdit {{
+                background-color: {t['surface']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+                padding: 6px 10px;
+                font-size: 11px;
+            }}
+            QLineEdit:focus {{
+                border: 1px solid {t['accent']};
+            }}
+        """)
+
+        for ak, card in self._action_cards.items():
+            color = BODYCAM_ACTIONS[ak]["color"]
+            card.setStyleSheet(f"""
+                QFrame#actionCard_{ak} {{
+                    background-color: {t['card_bg']};
+                    border: 1px solid {t['border_subtle']};
+                    border-radius: 10px;
+                }}
+                QFrame#actionCard_{ak}:hover {{
+                    border: 1px solid {color};
+                }}
+            """)
+
+        self.gallery_scroll.setStyleSheet(f"background-color: {t['bg']}; border: none;")
+        self.gallery_scroll.viewport().setStyleSheet(f"background-color: {t['bg']}; border: none;")
+        self.gallery_container.setStyleSheet(f"background-color: {t['bg']}; border: none;")
+
+        self._refresh_filter_styles()
+        self.refresh_gallery()
+
+    def update_layout_for_width(self, width):
+        # Responsive Aktionskarten + Galerie-Spalten passend zu 25%-100% F12-Skalierung
+        if width < 620:
+            action_cols = 1
+            gal_cols = 1
+        elif width < 980:
+            action_cols = 2
+            gal_cols = 2
+        else:
+            action_cols = 4
+            gal_cols = 3
+
+        # Re-layout action cards
+        for idx, ak in enumerate(BODYCAM_ACTION_ORDER):
+            card = self._action_cards[ak]
+            self.actions_grid.removeWidget(card)
+            self.actions_grid.addWidget(card, idx // action_cols, idx % action_cols)
+
+        if width < 620:
+            self.search_input.setFixedWidth(140)
+        elif width < 920:
+            self.search_input.setFixedWidth(190)
+        else:
+            self.search_input.setFixedWidth(250)
+
+        if gal_cols != self.current_cols:
+            self.current_cols = gal_cols
+            self.refresh_gallery()
+
+    def set_filter(self, filter_key):
+        self.current_filter = filter_key
+        self._refresh_filter_styles()
+        self.refresh_gallery()
+
+    def _refresh_filter_styles(self):
+        t = self.t
+        counts = self.store.get_counts()
+        for fkey, (btn, flabel, fcol) in self._filter_buttons.items():
+            cnt = counts.get(fkey, 0)
+            btn.setText(f" {flabel} ({cnt})")
+            is_active = (fkey == self.current_filter)
+            if is_active:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: #21212b;
+                        color: #ffffff;
+                        border: 1px solid {fcol};
+                        border-radius: 8px;
+                        padding: 6px 11px;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: {t['card_bg']};
+                        color: {t['text_muted']};
+                        border: 1px solid {t['border_subtle']};
+                        border-radius: 8px;
+                        padding: 6px 11px;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }}
+                    QPushButton:hover {{
+                        background-color: #1c1c24;
+                        color: #ffffff;
+                        border-color: {fcol};
+                    }}
+                """)
+
+    def refresh_action_metadata(self):
+        bcfg = self.controller.get_bodycam_cfg()
+        hotkeys = bcfg.get("hotkeys", {})
+        macros_map = bcfg.get("macros", {})
+
+        for ak in BODYCAM_ACTION_ORDER:
+            hk_str = hotkeys.get(ak, BODYCAM_ACTIONS[ak]["default_hotkey"])
+            self._action_hotkey_labels[ak].setText(format_hotkey_display(hk_str))
+
+            lines = macros_map.get(ak) or BODYCAM_ACTIONS[ak]["default_macros"]
+            preview = lines[0] if lines else ""
+            if len(preview) > 64:
+                preview = preview[:61] + "..."
+            if len(lines) > 1:
+                preview += f" (+{len(lines) - 1} weitere)"
+            self._action_macro_labels[ak].setText(preview)
+            self._action_macro_labels[ak].setToolTip("\n".join(lines))
+
+    def refresh_status(self):
+        active, ts = self.store.get_bodycam_status()
+        if active:
+            self.status_pill.setText("● BODYCAM AKTIV")
+            self.status_pill.setStyleSheet("""
+                background-color: rgba(75, 212, 163, 0.14);
+                color: #4bd4a3;
+                border: 1px solid rgba(75, 212, 163, 0.45);
+                border-radius: 7px;
+                padding: 4px 10px;
+                font-size: 11px;
+                font-weight: 800;
+            """)
+            self.status_sub.setText(f"Aktiviert am {ts}" if ts else "Aufnahme läuft")
+        else:
+            self.status_pill.setText("● BODYCAM INAKTIV")
+            self.status_pill.setStyleSheet("""
+                background-color: rgba(113, 113, 122, 0.14);
+                color: #a1a1aa;
+                border: 1px solid #2e2e38;
+                border-radius: 7px;
+                padding: 4px 10px;
+                font-size: 11px;
+                font-weight: 700;
+            """)
+            self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
+
+    def refresh_all(self):
+        self.refresh_action_metadata()
+        self.refresh_status()
+        self._refresh_filter_styles()
+        self.refresh_gallery()
+
+    def refresh_gallery(self):
+        while self.gallery_grid.count():
+            item = self.gallery_grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        query = self.search_input.text().strip() if hasattr(self, "search_input") else ""
+        entries = self.store.list_entries(action_filter=self.current_filter, search_query=query)
+        self._filtered_entries = entries
+
+        if not entries:
+            bcfg = self.controller.get_bodycam_cfg()
+            hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+            hk_save = format_hotkey_display(bcfg.get("hotkeys", {}).get("situation", "alt+2"))
+            empty = QLabel(
+                f"<div style='text-align:center; padding: 36px 20px;'>"
+                f"<div style='font-size: 14px; font-weight: 700; color: #d4d4d8; margin-bottom: 8px;'>Keine Bodycam-Screenshots vorhanden</div>"
+                f"<div style='font-size: 12px; color: #71717a;'>"
+                f"Drücke ingame <b style='color:#4bd4a3;'>{hk_start}</b> bei Dienstbeginn oder "
+                f"<b style='color:#5ea2ef;'>{hk_save}</b> nach einer Situation.<br>"
+                f"Makros werden automatisch in den Chat gesendet und der Nachweis-Screenshot landet direkt hier."
+                f"</div></div>"
+            )
+            empty.setAlignment(Qt.AlignCenter)
+            self.gallery_grid.addWidget(empty, 0, 0, 1, max(1, self.current_cols))
+            return
+
+        cols = max(1, self.current_cols)
+        for idx, entry in enumerate(entries):
+            fpath = self.store.get_filepath(entry)
+            card = BodycamScreenshotCard(entry, fpath, self.t)
+            card.openRequested.connect(self._open_preview_by_id)
+            card.copyRequested.connect(self._copy_entry_by_id)
+            card.noteRequested.connect(self._edit_note_by_id)
+            card.deleteRequested.connect(self._delete_entry_by_id)
+            self.gallery_grid.addWidget(card, idx // cols, idx % cols)
+
+    def _find_entry(self, entry_id):
+        for idx, e in enumerate(self._filtered_entries):
+            if e.get("id") == entry_id:
+                return idx, e
+        return -1, None
+
+    def _open_preview_by_id(self, entry_id):
+        idx, _ = self._find_entry(entry_id)
+        if idx < 0:
+            return
+        dlg = ScreenshotPreviewDialog(self.store, self._filtered_entries, idx, self.t, parent=self)
+        dlg.entryChanged.connect(self.refresh_all)
+        dlg.exec()
+
+    def _copy_entry_by_id(self, entry_id):
+        _, entry = self._find_entry(entry_id)
+        if entry:
+            _copy_image_file_to_clipboard(self.store.get_filepath(entry))
+
+    def _edit_note_by_id(self, entry_id):
+        _, entry = self._find_entry(entry_id)
+        if not entry:
+            return
+        text, ok = QInputDialog.getText(
+            self,
+            "Bezeichnung / Notiz bearbeiten",
+            f"Bezeichnung für {entry.get('short_label')} ({entry.get('display_time')}):",
+            text=entry.get("note", "")
+        )
+        if ok:
+            self.store.update_note(entry_id, text)
+            self.refresh_all()
+
+    def _delete_entry_by_id(self, entry_id):
+        _, entry = self._find_entry(entry_id)
+        if not entry:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Screenshot löschen?",
+            f"Soll der Bodycam-Screenshot\n\n{entry.get('short_label')} ({entry.get('display_time')})\n\ngelöscht werden?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No
+        )
+        if ans == QMessageBox.Yes:
+            self.store.delete_entry(entry_id)
+            self.refresh_all()
+
+    def _take_manual_screenshot(self):
+        # Wählt passende Kategorie anhand des aktuellen Filters (Standard: Situation gesichert)
+        ak = self.current_filter if self.current_filter in BODYCAM_ACTIONS else "situation"
+        parent_win = self.window()
+        was_visible = parent_win.isVisible() if parent_win else False
+        if parent_win and was_visible:
+            parent_win.hide()
+
+        def _capture():
+            def qt_fallback(path):
+                scr = QApplication.primaryScreen()
+                if scr:
+                    return scr.grabWindow(0).save(path, "PNG")
+                return False
+
+            self.store.capture_and_add(action_key=ak, qt_grab_fallback=qt_fallback)
+            if parent_win and was_visible:
+                parent_win.show()
+                parent_win.raise_()
+                parent_win.activateWindow()
+            self.refresh_all()
+
+        QTimer.singleShot(280, _capture)

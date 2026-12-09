@@ -24,8 +24,15 @@ from PySide6.QtCore import Qt, QTimer, Signal, QObject, QPoint, QSize
 from PySide6.QtGui import QPixmap, QColor, QFont, QFontDatabase, QIcon, QPainter, QAction, QKeyEvent
 from pynput import keyboard
 from grand_calculator import GrandCalculatorOverlay, load_grandkasten_db
+from bodycam_manager import (
+    BodycamController, BODYCAM_ACTIONS, BODYCAM_ACTION_ORDER, HotkeyTracker,
+    get_default_bodycam_config, merge_bodycam_config, format_hotkey_display,
+    normalize_hotkey_str
+)
+from bodycam_ui import BodycamToastHUD, HotkeyRecorderButton
 
-CURRENT_VERSION = "1.5.2"
+CURRENT_VERSION = "1.5.3"
+_BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
 # Base directory
@@ -297,7 +304,7 @@ def get_default_config():
             "italic": False
         },
         "counter_overrides": {},
-        "discord_token": "",
+        "bodycam": get_default_bodycam_config(),
         "hud": {
             "theme": "Ember Dark (Velvet Obsidian)",
             "scale": 1.0,
@@ -327,6 +334,7 @@ def load_config():
                     config["log_style"] = {**get_default_config()["log_style"], **loaded["log_style"]}
                 if "counter_overrides" in loaded and isinstance(loaded["counter_overrides"], dict):
                     config["counter_overrides"] = loaded["counter_overrides"]
+                config["bodycam"] = merge_bodycam_config(loaded.get("bodycam"))
                 if "discord_token" in loaded:
                     config["discord_token"] = str(loaded["discord_token"]).strip()
         except Exception as e:
@@ -1036,12 +1044,19 @@ class OverlaySignal(QObject):
     key_pressed = Signal(str)
     update_stats = Signal(dict)
     open_settings = Signal()
+    open_settings_tab = Signal(int)
     show_update_dialog = Signal(dict)
     show_msg = Signal(str, str, str)
     update_progress = Signal(int, str)
     reload_theme = Signal()
     toggle_calculator = Signal()
     toggle_prompter = Signal()
+    trigger_bodycam = Signal(str, bool)
+    toggle_bodycam_gallery = Signal()
+    bodycam_toast = Signal(str, str, str)
+    bodycam_hide_toast = Signal()
+    bodycam_gallery_updated = Signal()
+    bodycam_qt_capture = Signal(str, object)
 
 overlay_signal = OverlaySignal()
 
@@ -1253,13 +1268,15 @@ class UpdateDialog(QDialog):
 
 # Full Customizable Grandkasten Setup Dialog with Pure Monochrome Design (Schwarz-Weiß-Grau)
 class SetupDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, initial_tab=0):
         super().__init__(parent)
         self.setWindowTitle("LSPD Dienst-Assistent - Einstellungen")
-        self.setFixedSize(720, 680)
+        self.setFixedSize(810, 710)
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.Dialog)
         self.setWindowOpacity(0.0)
         self.init_ui()
+        if hasattr(self, 'tabs') and 0 <= initial_tab < self.tabs.count():
+            self.tabs.setCurrentIndex(initial_tab)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1305,11 +1322,11 @@ class SetupDialog(QDialog):
             QTabBar::tab {
                 background: #141418;
                 color: #71717a;
-                padding: 8px 18px;
+                padding: 8px 13px;
                 border-radius: 9px;
                 font-weight: 600;
                 font-size: 11px;
-                margin-right: 6px;
+                margin-right: 4px;
                 border: 1px solid #23232b;
             }
             QTabBar::tab:selected {
@@ -1439,6 +1456,26 @@ class SetupDialog(QDialog):
             QCheckBox::indicator:checked {
                 background: #10b981;
                 border: 1px solid #4bd4a3;
+            }
+            QScrollBar:vertical {
+                border: none;
+                background: transparent;
+                width: 7px;
+                margin: 2px 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #27272f;
+                min-height: 24px;
+                border-radius: 3px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #4bd4a3;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                height: 0px;
+                background: transparent;
+                border: none;
             }
         """)
 
@@ -1893,6 +1930,137 @@ class SetupDialog(QDialog):
         l_hud.addStretch()
         self.tabs.addTab(tab_hud, "Ingame-HUD & Audio")
 
+        # ==============================================================
+        # TAB 4: BODYCAM-MAKROS & HOTKEYS
+        # ==============================================================
+        tab_bc_scroll = QScrollArea()
+        tab_bc_scroll.setWidgetResizable(True)
+        tab_bc_scroll.setFrameShape(QFrame.NoFrame)
+        tab_bc_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        tab_bc = QWidget()
+        tab_bc.setStyleSheet("background: transparent;")
+        l_bc = QVBoxLayout(tab_bc)
+        l_bc.setContentsMargins(14, 14, 14, 14)
+        l_bc.setSpacing(10)
+
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+
+        # Card 1: Automatisierung & Chat-Timing
+        cbc1, cbc1_lay = self._create_card("Bodycam-Automatisierung", "Chat-Makros & Auto-Screenshot")
+        self.cb_bc_enabled = QCheckBox("Bodycam-Hotkeys global aktivieren (sendet Makros per Knopfdruck in den Chat)")
+        self.cb_bc_enabled.setChecked(bool(bcfg.get("enabled", True)))
+        cbc1_lay.addWidget(self.cb_bc_enabled)
+
+        self.cb_bc_auto_ss = QCheckBox("Automatischen Nachweis-Screenshot nach jedem Makro in der Bodycam-Galerie speichern")
+        self.cb_bc_auto_ss.setChecked(bool(bcfg.get("auto_screenshot", True)))
+        cbc1_lay.addWidget(self.cb_bc_auto_ss)
+
+        self.cb_bc_paste_mode = QCheckBox("Zwischenablage-Modus (Strg+V – schnell && empfohlen für Umlaute ä/ö/ü/ß)")
+        self.cb_bc_paste_mode.setChecked(bool(bcfg.get("paste_mode", True)))
+        cbc1_lay.addWidget(self.cb_bc_paste_mode)
+
+        timing_row = QHBoxLayout()
+        timing_row.setSpacing(10)
+
+        lbl_ck = QLabel("Chat-Taste:")
+        self.bc_chat_key = QLineEdit(str(bcfg.get("chat_key", "t")).upper())
+        self.bc_chat_key.setFixedWidth(52)
+        self.bc_chat_key.setAlignment(Qt.AlignCenter)
+        timing_row.addWidget(lbl_ck)
+        timing_row.addWidget(self.bc_chat_key)
+
+        lbl_od = QLabel("Chat-Öffnen (ms):")
+        self.bc_open_delay = QLineEdit(str(bcfg.get("chat_open_delay_ms", 180)))
+        self.bc_open_delay.setFixedWidth(64)
+        self.bc_open_delay.setAlignment(Qt.AlignCenter)
+        timing_row.addWidget(lbl_od)
+        timing_row.addWidget(self.bc_open_delay)
+
+        lbl_ld = QLabel("Zeilen-Pause (ms):")
+        self.bc_line_delay = QLineEdit(str(bcfg.get("line_delay_ms", 650)))
+        self.bc_line_delay.setFixedWidth(64)
+        self.bc_line_delay.setAlignment(Qt.AlignCenter)
+        timing_row.addWidget(lbl_ld)
+        timing_row.addWidget(self.bc_line_delay)
+
+        lbl_sd = QLabel("Screenshot (ms):")
+        self.bc_ss_delay = QLineEdit(str(bcfg.get("screenshot_delay_ms", 700)))
+        self.bc_ss_delay.setFixedWidth(64)
+        self.bc_ss_delay.setAlignment(Qt.AlignCenter)
+        timing_row.addWidget(lbl_sd)
+        timing_row.addWidget(self.bc_ss_delay)
+        timing_row.addStretch()
+        cbc1_lay.addLayout(timing_row)
+
+        l_bc.addWidget(cbc1)
+
+        # Card 2: Frei belegbare Hotkeys
+        cbc2, cbc2_lay = self._create_card("Bodycam-Hotkeys", "Klicken & gewünschte Taste drücken (Backspace = Leeren)")
+        hk_hint = QLabel("Tipp: Du kannst „Nach einer Situation“ auch direkt auf deine Medal-/Clip-Taste legen – Clip, Chat-Makros & Galerie-Screenshot laufen dann gleichzeitig!")
+        hk_hint.setObjectName("hintLabel")
+        hk_hint.setWordWrap(True)
+        cbc2_lay.addWidget(hk_hint)
+
+        hk_grid = QGridLayout()
+        hk_grid.setSpacing(8)
+        self.bc_hotkey_buttons = {}
+        bc_hotkeys = bcfg.get("hotkeys", {})
+
+        hk_rows = [
+            ("dienstbeginn", "Dienstbeginn (Aktivierung)", BODYCAM_ACTIONS["dienstbeginn"]["color"], "alt+1"),
+            ("situation", "Nach Situation (Bodycam speichern)", BODYCAM_ACTIONS["situation"]["color"], "alt+2"),
+            ("dienstende", "Dienstende (Deaktivierung)", BODYCAM_ACTIONS["dienstende"]["color"], "alt+3"),
+            ("uniformwechsel", "Uniformwechsel (Überprüfung)", BODYCAM_ACTIONS["uniformwechsel"]["color"], "alt+4"),
+            ("open_gallery", "Bodycam-Galerie direkt öffnen", "#f7bd2e", "alt+g"),
+        ]
+        for r_idx, (hk_key, hk_label, hk_col, hk_def) in enumerate(hk_rows):
+            lbl = QLabel(f"<span style='color:{hk_col};'>●</span> {hk_label}")
+            rec = HotkeyRecorderButton(bc_hotkeys.get(hk_key, hk_def))
+            self.bc_hotkey_buttons[hk_key] = rec
+            hk_grid.addWidget(lbl, r_idx, 0)
+            hk_grid.addWidget(rec, r_idx, 1)
+        hk_grid.setColumnStretch(0, 1)
+        cbc2_lay.addLayout(hk_grid)
+        l_bc.addWidget(cbc2)
+
+        # Card 3: Makro-Texte
+        cbc3, cbc3_lay = self._create_card("Bodycam-Makros (Leitfaden)", "1 Zeile = 1 Chat-Befehl (/me oder /do)")
+        self.bc_macro_edits = {}
+        bc_macros = bcfg.get("macros", {})
+
+        for ak in BODYCAM_ACTION_ORDER:
+            meta = BODYCAM_ACTIONS[ak]
+            mlbl = QLabel(f"<span style='color:{meta['color']};'>●</span> {meta['title']}")
+            cbc3_lay.addWidget(mlbl)
+            edit = QTextEdit()
+            edit.setFixedHeight(54 if len(meta["default_macros"]) > 1 else 36)
+            edit.setStyleSheet("""
+                QTextEdit {
+                    background-color: #111114;
+                    color: #f4f4f5;
+                    border: 1px solid #23232b;
+                    border-radius: 8px;
+                    padding: 5px 8px;
+                    font-size: 11px;
+                }
+                QTextEdit:focus {
+                    border: 1px solid #4bd4a3;
+                }
+            """)
+            lines = bc_macros.get(ak) or meta["default_macros"]
+            edit.setPlainText("\n".join(lines))
+            self.bc_macro_edits[ak] = edit
+            cbc3_lay.addWidget(edit)
+
+        btn_reset_bc = QPushButton("Standard Bodycam-Leitfaden & Hotkeys wiederherstellen")
+        btn_reset_bc.clicked.connect(self._reset_bodycam_defaults)
+        cbc3_lay.addWidget(btn_reset_bc)
+        l_bc.addWidget(cbc3)
+
+        l_bc.addStretch()
+        tab_bc_scroll.setWidget(tab_bc)
+        self.tabs.addTab(tab_bc_scroll, "Bodycam && Makros")
+
         layout.addWidget(self.tabs)
 
         # Bottom Bar
@@ -1956,6 +2124,21 @@ class SetupDialog(QDialog):
                 w.clear()
         CONFIG["counter_overrides"] = {}
         self._update_style_preview()
+
+    def _reset_bodycam_defaults(self):
+        defaults = get_default_bodycam_config()
+        if hasattr(self, 'cb_bc_enabled'):
+            self.cb_bc_enabled.setChecked(True)
+            self.cb_bc_auto_ss.setChecked(True)
+            self.cb_bc_paste_mode.setChecked(True)
+            self.bc_chat_key.setText("T")
+            self.bc_open_delay.setText(str(defaults["chat_open_delay_ms"]))
+            self.bc_line_delay.setText(str(defaults["line_delay_ms"]))
+            self.bc_ss_delay.setText(str(defaults["screenshot_delay_ms"]))
+            for hk_key, btn in self.bc_hotkey_buttons.items():
+                btn.setHotkey(defaults["hotkeys"].get(hk_key, ""))
+            for ak, edit in self.bc_macro_edits.items():
+                edit.setPlainText("\n".join(BODYCAM_ACTIONS[ak]["default_macros"]))
 
     def _run_connection_test(self):
         token = self.token_input.text().strip() or get_discord_token()
@@ -2072,6 +2255,37 @@ class SetupDialog(QDialog):
                 if txt.isdigit() and int(txt) > 0:
                     overrides[cat] = int(txt)
         CONFIG["counter_overrides"] = overrides
+
+        if hasattr(self, 'cb_bc_enabled'):
+            def _safe_int(val, fallback, lo=50, hi=5000):
+                try:
+                    return max(lo, min(hi, int(str(val).strip())))
+                except Exception:
+                    return fallback
+
+            bc_hotkeys = {}
+            for hk_key, btn in self.bc_hotkey_buttons.items():
+                bc_hotkeys[hk_key] = btn.hotkey()
+
+            bc_macros = {}
+            for ak, edit in self.bc_macro_edits.items():
+                lines = [ln.strip() for ln in edit.toPlainText().splitlines() if ln.strip()]
+                bc_macros[ak] = lines if lines else list(BODYCAM_ACTIONS[ak]["default_macros"])
+
+            chat_k = normalize_hotkey_str(self.bc_chat_key.text().strip() or "t")
+            chat_k = chat_k.split("+")[-1] if chat_k else "t"
+
+            CONFIG["bodycam"] = {
+                "enabled": self.cb_bc_enabled.isChecked(),
+                "chat_key": chat_k,
+                "auto_screenshot": self.cb_bc_auto_ss.isChecked(),
+                "paste_mode": self.cb_bc_paste_mode.isChecked(),
+                "chat_open_delay_ms": _safe_int(self.bc_open_delay.text(), 180, 50, 2000),
+                "line_delay_ms": _safe_int(self.bc_line_delay.text(), 650, 150, 4000),
+                "screenshot_delay_ms": _safe_int(self.bc_ss_delay.text(), 700, 150, 4000),
+                "hotkeys": bc_hotkeys,
+                "macros": bc_macros,
+            }
 
         CONFIG["hud"] = {
             "theme": self.theme_combo.currentText(),
@@ -2876,26 +3090,55 @@ def midnight_summary_scheduler():
             time.sleep(60)
 
 def start_keyboard_listener():
+    tracker = HotkeyTracker()
+
     def on_press(key):
         try:
-            if hasattr(key, 'char') and key.char:
+            # 1. Bodycam-Hotkeys prüfen (sofern aktiviert & Settings-Dialog nicht offen)
+            if not _BODYCAM_HOTKEYS_PAUSED:
+                bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+                if bcfg.get("enabled", True):
+                    matched_bc = tracker.on_press(key, bcfg.get("hotkeys", {}))
+                    if matched_bc == "open_gallery":
+                        log("[Keyboard] Bodycam-Galerie Hotkey erkannt")
+                        overlay_signal.toggle_bodycam_gallery.emit()
+                        return
+                    elif matched_bc in BODYCAM_ACTIONS:
+                        log(f"[Keyboard] Bodycam-Hotkey erkannt -> {matched_bc}")
+                        overlay_signal.trigger_bodycam.emit(matched_bc, False)
+                        return
+                else:
+                    tracker.on_press(key, {})
+            else:
+                tracker.on_press(key, {})
+
+            # 2. Bestehende Overlay-/F10-/F12-Hotkeys
+            if hasattr(key, 'char') and key.char and not tracker.active_mods:
                 c = key.char.lower()
                 if c in ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'z']:
                     overlay_signal.key_pressed.emit(c)
             elif key == keyboard.Key.esc:
                 overlay_signal.key_pressed.emit("esc")
-            elif key in (keyboard.Key.delete, getattr(keyboard.Key, 'delete', None)):
+            elif key in (keyboard.Key.delete, getattr(keyboard.Key, 'delete', None)) and not tracker.active_mods:
                 overlay_signal.key_pressed.emit("del")
             elif key == keyboard.Key.f10 or str(key) == 'Key.f10' or getattr(key, 'name', '') == 'f10':
-                log("[Keyboard] F10 Taste erkannt -> Toggle Teleprompter HUD")
-                overlay_signal.toggle_prompter.emit()
+                if not tracker.active_mods:
+                    log("[Keyboard] F10 Taste erkannt -> Toggle Teleprompter HUD")
+                    overlay_signal.toggle_prompter.emit()
             elif key == keyboard.Key.f12 or str(key) == 'Key.f12' or getattr(key, 'name', '') == 'f12':
-                log("[Keyboard] F12 Taste erkannt -> Toggle Rechner")
-                overlay_signal.toggle_calculator.emit()
+                if not tracker.active_mods:
+                    log("[Keyboard] F12 Taste erkannt -> Toggle Rechner")
+                    overlay_signal.toggle_calculator.emit()
         except Exception:
             pass
 
-    listener = keyboard.Listener(on_press=on_press)
+    def on_release(key):
+        try:
+            tracker.on_release(key)
+        except Exception:
+            pass
+
+    listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     listener.daemon = True
     listener.start()
 
@@ -2937,8 +3180,70 @@ def main():
     overlay_signal.key_pressed.connect(overlay.on_hotkey_pressed)
     overlay_signal.update_stats.connect(overlay.update_stats_ui)
 
-    calc_overlay = GrandCalculatorOverlay(CONFIG.get("calc_theme", "Grandkasten Cyberpunk"))
+    bodycam_controller = BodycamController(BASE_DIR, lambda: CONFIG, logger=log, beep_fn=play_beep)
+    bodycam_toast = BodycamToastHUD()
+
+    calc_overlay = GrandCalculatorOverlay(
+        CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
+        bodycam_controller=bodycam_controller
+    )
     overlay.calc_overlay = calc_overlay
+
+    def handle_bodycam_toast(title, subtitle, color):
+        try:
+            bodycam_toast.show_toast(title, subtitle, accent_color=color)
+        except Exception as e:
+            log(f"[Bodycam Toast Error] {e}")
+
+    overlay_signal.bodycam_toast.connect(handle_bodycam_toast)
+    overlay_signal.bodycam_hide_toast.connect(lambda: bodycam_toast.hide())
+
+    def handle_bodycam_qt_capture(path, state_box):
+        try:
+            scr = QApplication.primaryScreen()
+            state_box["ok"] = bool(scr.grabWindow(0).save(path, "PNG")) if scr else False
+        except Exception:
+            state_box["ok"] = False
+        finally:
+            state_box["ev"].set()
+
+    overlay_signal.bodycam_qt_capture.connect(handle_bodycam_qt_capture)
+
+    def handle_bodycam_gallery_updated():
+        try:
+            calc_overlay.refresh_bodycam_gallery()
+        except Exception as e:
+            log(f"[Bodycam Gallery Refresh Error] {e}")
+
+    overlay_signal.bodycam_gallery_updated.connect(handle_bodycam_gallery_updated)
+
+    def handle_trigger_bodycam(action_key, from_ui=False):
+        def _qt_grab(path):
+            state_box = {"ok": False, "ev": threading.Event()}
+            overlay_signal.bodycam_qt_capture.emit(path, state_box)
+            state_box["ev"].wait(timeout=3.0)
+            return state_box["ok"]
+
+        bodycam_controller.trigger_action_async(
+            action_key=action_key,
+            from_ui=from_ui,
+            on_toast=lambda t, s, c: overlay_signal.bodycam_toast.emit(t, s, c),
+            on_hide_toast=lambda: overlay_signal.bodycam_hide_toast.emit(),
+            on_gallery_updated=lambda: overlay_signal.bodycam_gallery_updated.emit(),
+            qt_grab_fallback=_qt_grab
+        )
+
+    overlay_signal.trigger_bodycam.connect(handle_trigger_bodycam)
+    calc_overlay.bodycamActionRequested.connect(lambda ak: handle_trigger_bodycam(ak, True))
+
+    def toggle_bodycam_gallery():
+        log("[Bodycam] toggle_bodycam_gallery getriggert")
+        try:
+            calc_overlay.show_bodycam_gallery(toggle=True)
+        except Exception as e:
+            log(f"[Bodycam Gallery Error] {e}")
+
+    overlay_signal.toggle_bodycam_gallery.connect(toggle_bodycam_gallery)
 
     def toggle_calc():
         log("[Calc] toggle_calc getriggert")
@@ -2976,14 +3281,25 @@ def main():
         overlay.apply_theme()
         calc_theme_name = CONFIG.get("calc_theme", "Grandkasten Cyberpunk")
         calc_overlay.update_theme(calc_theme_name)
+        calc_overlay.refresh_bodycam_gallery()
+        try:
+            update_tray_bodycam_labels()
+        except Exception:
+            pass
         tray.setIcon(create_tray_icon())
         tray.setToolTip(f"LSPD Log Assistent v{CURRENT_VERSION} | Badge: [{CONFIG.get('user_badge')}]")
 
     overlay_signal.reload_theme.connect(reload_hud_theme)
 
-    def show_settings_dialog():
-        dlg = SetupDialog()
-        if dlg.exec() == QDialog.Accepted:
+    def show_settings_dialog(initial_tab=0):
+        global _BODYCAM_HOTKEYS_PAUSED
+        _BODYCAM_HOTKEYS_PAUSED = True
+        try:
+            dlg = SetupDialog(initial_tab=initial_tab)
+            accepted = (dlg.exec() == QDialog.Accepted)
+        finally:
+            _BODYCAM_HOTKEYS_PAUSED = False
+        if accepted:
             global CONFIG
             CONFIG = load_config()
             reload_hud_theme()
@@ -2998,11 +3314,14 @@ def main():
                             if abs(calc.combo_header_scale.itemData(i) - c_sc) < 0.03:
                                 calc.combo_header_scale.setCurrentIndex(i)
                                 break
+                    calc.refresh_bodycam_gallery()
             except Exception as e:
                 log(f"[Settings Sync Error] {e}")
             threading.Thread(target=lambda: overlay._fetch_stats_async(), daemon=True).start()
 
-    overlay_signal.open_settings.connect(show_settings_dialog)
+    overlay_signal.open_settings.connect(lambda: show_settings_dialog(0))
+    overlay_signal.open_settings_tab.connect(show_settings_dialog)
+    calc_overlay.openBodycamSettingsRequested.connect(lambda: show_settings_dialog(4))
 
     # Update dialog slot
     def handle_show_update(info):
@@ -3090,6 +3409,33 @@ def main():
     act_prompter = QAction("Teleprompter & Rechte (F10)", tray_menu)
     act_prompter.triggered.connect(toggle_prompter_hud)
     tray_menu.addAction(act_prompter)
+
+    act_bodycam_gal = QAction("Bodycam-Galerie öffnen", tray_menu)
+    act_bodycam_gal.triggered.connect(lambda: calc_overlay.show_bodycam_gallery(toggle=False))
+    tray_menu.addAction(act_bodycam_gal)
+
+    bc_submenu = QMenu("Bodycam-Makros", tray_menu)
+    bc_submenu.setStyleSheet(tray_menu.styleSheet())
+    bc_tray_actions = {}
+    for ak in BODYCAM_ACTION_ORDER:
+        meta = BODYCAM_ACTIONS[ak]
+        a = QAction(meta["short_label"], bc_submenu)
+        a.triggered.connect(lambda checked=False, k=ak: handle_trigger_bodycam(k, True))
+        bc_submenu.addAction(a)
+        bc_tray_actions[ak] = a
+    tray_menu.addMenu(bc_submenu)
+
+    def update_tray_bodycam_labels():
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+        hks = bcfg.get("hotkeys", {})
+        gal_hk = format_hotkey_display(hks.get("open_gallery", "alt+g"))
+        act_bodycam_gal.setText(f"Bodycam-Galerie öffnen ({gal_hk})")
+        for ak, action_item in bc_tray_actions.items():
+            meta = BODYCAM_ACTIONS[ak]
+            hk_disp = format_hotkey_display(hks.get(ak, meta["default_hotkey"]))
+            action_item.setText(f"{meta['short_label']} ({hk_disp})")
+
+    update_tray_bodycam_labels()
 
     act_summary = QAction("Zwischenstand jetzt senden", tray_menu)
     act_summary.triggered.connect(overlay.handle_send_summary)
