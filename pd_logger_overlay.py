@@ -29,9 +29,9 @@ from bodycam_manager import (
     get_default_bodycam_config, merge_bodycam_config, format_hotkey_display,
     normalize_hotkey_str
 )
-from bodycam_ui import BodycamToastHUD, HotkeyRecorderButton
+from bodycam_ui import BodycamToastHUD, BodycamRecHUD, HotkeyRecorderButton
 
-CURRENT_VERSION = "1.5.3"
+CURRENT_VERSION = "1.5.4"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1056,6 +1056,8 @@ class OverlaySignal(QObject):
     bodycam_toast = Signal(str, str, str)
     bodycam_hide_toast = Signal()
     bodycam_gallery_updated = Signal()
+    bodycam_status_changed = Signal()
+    bodycam_log_marker = Signal(str)
     bodycam_qt_capture = Signal(str, object)
 
 overlay_signal = OverlaySignal()
@@ -1994,6 +1996,55 @@ class SetupDialog(QDialog):
 
         l_bc.addWidget(cbc1)
 
+        # Card 1b: Ganztags-Aufnahme (OBS / ShadowPlay / Medal) & Live REC-HUD
+        cbc_rec, cbc_rec_lay = self._create_card(
+            "Dienst-Aufnahme & Live REC-HUD",
+            "Perfekt für 1 Aufnahme über die gesamte Schicht (Video-Zeitstempel + Auto-Start/Stopp)"
+        )
+        rec_row1 = QHBoxLayout()
+        rec_row1.setSpacing(10)
+
+        rec_row1.addWidget(QLabel("Live REC-HUD:"))
+        self.bc_rec_mode = QComboBox()
+        self.bc_rec_mode.addItem("Immer dezent anzeigen", "always")
+        self.bc_rec_mode.addItem("Nur bei aktiver Bodycam", "active_only")
+        self.bc_rec_mode.addItem("Ausgeschaltet", "off")
+        cur_rmode = bcfg.get("rec_hud_mode", "always")
+        for i in range(self.bc_rec_mode.count()):
+            if self.bc_rec_mode.itemData(i) == cur_rmode:
+                self.bc_rec_mode.setCurrentIndex(i)
+                break
+        rec_row1.addWidget(self.bc_rec_mode, 1)
+
+        rec_row1.addWidget(QLabel("Position:"))
+        self.bc_rec_pos = QComboBox()
+        self.bc_rec_pos.addItems(["Oben Links", "Oben Rechts", "Oben Mitte", "Unten Links", "Unten Rechts"])
+        self.bc_rec_pos.setCurrentText(bcfg.get("rec_hud_position", "Oben Links"))
+        rec_row1.addWidget(self.bc_rec_pos, 1)
+        cbc_rec_lay.addLayout(rec_row1)
+
+        self.cb_bc_remind = QCheckBox("Warnen, falls Bodycam beim Loggen noch inaktiv ist (Vergessen-Schutz)")
+        self.cb_bc_remind.setChecked(bool(bcfg.get("remind_if_inactive", True)))
+        cbc_rec_lay.addWidget(self.cb_bc_remind)
+
+        rec_hk_row = QHBoxLayout()
+        rec_hk_row.setSpacing(10)
+        rec_hk_lbl = QLabel("<span style='color:#ef4444;'>●</span> Aufnahme-Taste (OBS / ShadowPlay / Medal):")
+        self.bc_record_hotkey_btn = HotkeyRecorderButton(bcfg.get("record_hotkey", ""))
+        rec_hk_row.addWidget(rec_hk_lbl, 1)
+        rec_hk_row.addWidget(self.bc_record_hotkey_btn)
+        cbc_rec_lay.addLayout(rec_hk_row)
+
+        self.cb_bc_auto_rec = QCheckBox("Aufnahme bei Dienstbeginn automatisch starten && bei Dienstende automatisch beenden")
+        self.cb_bc_auto_rec.setChecked(bool(bcfg.get("auto_toggle_recording", True)))
+        cbc_rec_lay.addWidget(self.cb_bc_auto_rec)
+
+        rec_hint = QLabel("Tipp: Wenn deine Aufnahme bei Dienstbeginn startet, speichert jeder Screenshot & Einsatz-Log automatisch den exakten Video-Zeitstempel (z.B. 01:14:22) für deine Schicht-Timeline!")
+        rec_hint.setObjectName("hintLabel")
+        rec_hint.setWordWrap(True)
+        cbc_rec_lay.addWidget(rec_hint)
+        l_bc.addWidget(cbc_rec)
+
         # Card 2: Frei belegbare Hotkeys
         cbc2, cbc2_lay = self._create_card("Bodycam-Hotkeys", "Klicken & gewünschte Taste drücken (Backspace = Leeren)")
         hk_hint = QLabel("Tipp: Du kannst „Nach einer Situation“ auch direkt auf deine Medal-/Clip-Taste legen – Clip, Chat-Makros & Galerie-Screenshot laufen dann gleichzeitig!")
@@ -2135,6 +2186,12 @@ class SetupDialog(QDialog):
             self.bc_open_delay.setText(str(defaults["chat_open_delay_ms"]))
             self.bc_line_delay.setText(str(defaults["line_delay_ms"]))
             self.bc_ss_delay.setText(str(defaults["screenshot_delay_ms"]))
+            if hasattr(self, 'bc_rec_mode'):
+                self.bc_rec_mode.setCurrentIndex(0)
+                self.bc_rec_pos.setCurrentText("Oben Links")
+                self.cb_bc_remind.setChecked(True)
+                self.bc_record_hotkey_btn.setHotkey("")
+                self.cb_bc_auto_rec.setChecked(True)
             for hk_key, btn in self.bc_hotkey_buttons.items():
                 btn.setHotkey(defaults["hotkeys"].get(hk_key, ""))
             for ak, edit in self.bc_macro_edits.items():
@@ -2283,6 +2340,11 @@ class SetupDialog(QDialog):
                 "chat_open_delay_ms": _safe_int(self.bc_open_delay.text(), 180, 50, 2000),
                 "line_delay_ms": _safe_int(self.bc_line_delay.text(), 650, 150, 4000),
                 "screenshot_delay_ms": _safe_int(self.bc_ss_delay.text(), 700, 150, 4000),
+                "rec_hud_mode": self.bc_rec_mode.currentData() if hasattr(self, 'bc_rec_mode') else "always",
+                "rec_hud_position": self.bc_rec_pos.currentText() if hasattr(self, 'bc_rec_pos') else "Oben Links",
+                "remind_if_inactive": self.cb_bc_remind.isChecked() if hasattr(self, 'cb_bc_remind') else True,
+                "record_hotkey": self.bc_record_hotkey_btn.hotkey() if hasattr(self, 'bc_record_hotkey_btn') else "",
+                "auto_toggle_recording": self.cb_bc_auto_rec.isChecked() if hasattr(self, 'cb_bc_auto_rec') else True,
                 "hotkeys": bc_hotkeys,
                 "macros": bc_macros,
             }
@@ -2957,6 +3019,11 @@ class PDOverlayWindow(QWidget):
 
         success, resp = send_to_discord(token, thread_id, title, file_paths)
         if success:
+            try:
+                clean_marker = title.replace('*', '').replace('_', '').replace('~', '').strip()
+                overlay_signal.bodycam_log_marker.emit(clean_marker)
+            except Exception:
+                pass
             if cat_key in self.next_numbers:
                 self.next_numbers[cat_key] += 1
                 if "counter_overrides" in CONFIG and isinstance(CONFIG["counter_overrides"], dict):
@@ -3182,6 +3249,7 @@ def main():
 
     bodycam_controller = BodycamController(BASE_DIR, lambda: CONFIG, logger=log, beep_fn=play_beep)
     bodycam_toast = BodycamToastHUD()
+    bodycam_rec_hud = BodycamRecHUD(bodycam_controller)
 
     calc_overlay = GrandCalculatorOverlay(
         CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
@@ -3197,6 +3265,43 @@ def main():
 
     overlay_signal.bodycam_toast.connect(handle_bodycam_toast)
     overlay_signal.bodycam_hide_toast.connect(lambda: bodycam_toast.hide())
+
+    def handle_bodycam_status_changed():
+        try:
+            bodycam_rec_hud.refresh_state()
+        except Exception as e:
+            log(f"[Bodycam REC HUD Error] {e}")
+
+    overlay_signal.bodycam_status_changed.connect(handle_bodycam_status_changed)
+
+    _last_inactive_warn = {"t": 0.0}
+
+    def handle_bodycam_log_marker(label_text):
+        try:
+            bcfg = bodycam_controller.get_bodycam_cfg()
+            st = bodycam_controller.store.get_shift_state()
+            if st.get("active"):
+                mk = bodycam_controller.store.add_timeline_marker(label_text, kind="log")
+                if mk:
+                    log(f"[Bodycam Timeline] Marker gesetzt: {mk['video_timestamp']} -> {label_text}")
+                    bodycam_rec_hud.refresh_state()
+                    calc_overlay.refresh_bodycam_gallery()
+            elif bcfg.get("remind_if_inactive", True):
+                now_t = time.time()
+                if now_t - _last_inactive_warn["t"] > 180.0:
+                    _last_inactive_warn["t"] = now_t
+                    hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+                    bodycam_rec_hud.flash_inactive_warning(7.0)
+                    bodycam_toast.show_toast(
+                        "Bodycam noch INAKTIV!",
+                        f"Du hast gerade geloggt – drücke {hk_start} zum Aktivieren der Bodycam.",
+                        accent_color="#f7bd2e",
+                        duration_ms=4500
+                    )
+        except Exception as e:
+            log(f"[Bodycam Marker Error] {e}")
+
+    overlay_signal.bodycam_log_marker.connect(handle_bodycam_log_marker)
 
     def handle_bodycam_qt_capture(path, state_box):
         try:
@@ -3230,6 +3335,7 @@ def main():
             on_toast=lambda t, s, c: overlay_signal.bodycam_toast.emit(t, s, c),
             on_hide_toast=lambda: overlay_signal.bodycam_hide_toast.emit(),
             on_gallery_updated=lambda: overlay_signal.bodycam_gallery_updated.emit(),
+            on_status_changed=lambda: overlay_signal.bodycam_status_changed.emit(),
             qt_grab_fallback=_qt_grab
         )
 
@@ -3282,6 +3388,10 @@ def main():
         calc_theme_name = CONFIG.get("calc_theme", "Grandkasten Cyberpunk")
         calc_overlay.update_theme(calc_theme_name)
         calc_overlay.refresh_bodycam_gallery()
+        try:
+            bodycam_rec_hud.refresh_state()
+        except Exception:
+            pass
         try:
             update_tray_bodycam_labels()
         except Exception:
@@ -3423,6 +3533,13 @@ def main():
         a.triggered.connect(lambda checked=False, k=ak: handle_trigger_bodycam(k, True))
         bc_submenu.addAction(a)
         bc_tray_actions[ak] = a
+    bc_submenu.addSeparator()
+    act_bc_timeline = QAction("Schicht-Timeline kopieren (Video-Zeitstempel)", bc_submenu)
+    act_bc_timeline.triggered.connect(lambda: (
+        QApplication.clipboard().setText(bodycam_controller.store.export_shift_timeline_text()),
+        bodycam_toast.show_toast("Schicht-Timeline kopiert", "Alle Video-Zeitstempel der Schicht liegen in der Zwischenablage.", "#f7bd2e")
+    ))
+    bc_submenu.addAction(act_bc_timeline)
     tray_menu.addMenu(bc_submenu)
 
     def update_tray_bodycam_labels():

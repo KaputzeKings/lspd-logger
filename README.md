@@ -1,12 +1,26 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.3)
+# 👮‍♂️ LSPD Log Assistent (v1.5.4)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.3)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.4)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Bodycam-Makros mit automatischen Nachweis-Screenshots & Galerie** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD, Bodycam-Makros mit automatischen Nachweis-Screenshots, Video-Zeitstempeln & Galerie** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.4
+
+* **Dezentes Live `● REC` Mini-HUD im Spiel (100% No-AltTab & Click-Through):**
+  * Zeigt dir mit `WS_EX_NOACTIVATE` & `WS_EX_TRANSPARENT` jederzeit dezent an, ob deine Bodycam aktiv ist, wie lange deine Dienst-Aufnahme läuft (`● REC 01:24:10`) und wie viele Situationen/Logs bereits markiert wurden — ohne Fokusverlust, ohne Audio-Unterbrechung und ohne Maus-Blockade.
+  * Position (`Oben Links`, `Oben Rechts`, `Oben Mitte`, `Unten Links`, `Unten Rechts`) und Anzeige-Modus (*Immer dezent*, *Nur bei aktiver Bodycam*, *Aus*) frei wählbar.
+* **Bodycam-Vergessen-Schutz:**
+  * Loggst du im Dienst einen Einsatz über das Log-HUD, während die Bodycam noch auf **INAKTIV** steht, blitzt das Mini-HUD kurz gelb auf und erinnert dich per dezentem Toast (`Bodycam noch INAKTIV! Start mit ALT+1`).
+* **Perfekt für 1 durchgehende Dienst-Aufnahme (OBS / ShadowPlay / Medal):**
+  * **Automatischer Aufnahme-Start & -Stopp:** Hinterlege unter *Einstellungen → Bodycam & Makros* optional deine Aufnahme-Taste (z. B. `F9` / `ALT+F9`). Bei **Dienstbeginn (`ALT+1`)** startet deine Aufnahme automatisch vor den Makros — bei **Dienstende (`ALT+3`)** stoppt sie automatisch *nach* den Abschluss-Makros & dem Screenshot (damit alles vollständig im Video ist).
+  * **Exakte Video-Zeitstempel (`Video 01:14:22`):** Jeder Bodycam-Screenshot und jeder abgeschickte Discord-Log (Inhaftierung, Shoprob, Event, FZ-Raid etc.) bekommt vollautomatisch den genauen Zeitstempel seit Dienstbeginn — nie wieder durch 3 Stunden Video spulen!
+  * **1-Klick Schicht-Timeline kopieren:** In der Bodycam-Galerie und im System-Tray kopierst du mit einem Klick alle Video-Zeitstempel deiner gesamten Schicht als saubere Kapitel-Übersicht.
 
 ---
 

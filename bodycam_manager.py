@@ -95,6 +95,11 @@ def get_default_bodycam_config():
         "chat_open_delay_ms": 180,
         "line_delay_ms": 650,
         "screenshot_delay_ms": 700,
+        "rec_hud_mode": "always",
+        "rec_hud_position": "Oben Links",
+        "remind_if_inactive": True,
+        "record_hotkey": "",
+        "auto_toggle_recording": True,
         "hotkeys": {
             "dienstbeginn": "alt+1",
             "situation": "alt+2",
@@ -113,9 +118,13 @@ def merge_bodycam_config(loaded_bodycam):
     if not isinstance(loaded_bodycam, dict):
         return cfg
     for k in ("enabled", "chat_key", "auto_screenshot", "paste_mode",
-              "chat_open_delay_ms", "line_delay_ms", "screenshot_delay_ms"):
+              "chat_open_delay_ms", "line_delay_ms", "screenshot_delay_ms",
+              "rec_hud_mode", "rec_hud_position", "remind_if_inactive",
+              "auto_toggle_recording"):
         if k in loaded_bodycam:
             cfg[k] = loaded_bodycam[k]
+    if "record_hotkey" in loaded_bodycam:
+        cfg["record_hotkey"] = normalize_hotkey_str(loaded_bodycam["record_hotkey"])
     if isinstance(loaded_bodycam.get("hotkeys"), dict):
         for hk, hv in loaded_bodycam["hotkeys"].items():
             cfg["hotkeys"][hk] = normalize_hotkey_str(hv)
@@ -126,6 +135,14 @@ def merge_bodycam_config(loaded_bodycam):
                 if cleaned:
                     cfg["macros"][mk] = cleaned
     return cfg
+
+
+def format_duration_hms(total_seconds):
+    sec = max(0, int(total_seconds or 0))
+    hrs = sec // 3600
+    mins = (sec % 3600) // 60
+    rem = sec % 60
+    return f"{hrs:02d}:{mins:02d}:{rem:02d}"
 
 
 # =============================================================================
@@ -560,6 +577,33 @@ def _wait_and_release_modifiers(max_wait_sec=0.55):
     time.sleep(0.04)
 
 
+def send_hotkey_combo(hotkey_str):
+    """
+    Sendet eine beliebige Tastenkombination (z. B. 'f9', 'alt+f9', 'ctrl+shift+r')
+    um Aufnahmeprogramme wie OBS, NVIDIA ShadowPlay oder Medal automatisch zu starten/stoppen.
+    """
+    norm = normalize_hotkey_str(hotkey_str)
+    if not norm:
+        return False
+    parts = norm.split("+")
+    mod_map = {"ctrl": 0xA2, "alt": 0xA4, "shift": 0xA0}
+    mod_vks = [mod_map[p] for p in parts[:-1] if p in mod_map]
+    main_vk = KEYNAME_TO_VK.get(parts[-1])
+    if not main_vk:
+        return False
+
+    _wait_and_release_modifiers()
+    for mvk in mod_vks:
+        _send_vk_event(mvk, key_up=False)
+        time.sleep(0.03)
+    _tap_vk(main_vk, hold_sec=0.045)
+    time.sleep(0.03)
+    for mvk in reversed(mod_vks):
+        _send_vk_event(mvk, key_up=True)
+        time.sleep(0.02)
+    return True
+
+
 def resolve_chat_vk(chat_key_str):
     norm = normalize_hotkey_str(chat_key_str or "t")
     if not norm:
@@ -698,10 +742,169 @@ class BodycamGalleryStore:
         self.base_dir = base_dir
         self.screenshots_dir = os.path.join(base_dir, "bodycam_screenshots")
         self.index_file = os.path.join(self.screenshots_dir, "gallery_index.json")
+        self.session_file = os.path.join(self.screenshots_dir, "bodycam_session.json")
         self._lock = threading.RLock()
         os.makedirs(self.screenshots_dir, exist_ok=True)
         self._entries = []
+        self._session = self._default_session()
         self.load()
+
+    @staticmethod
+    def _default_session():
+        return {
+            "active": False,
+            "session_id": "",
+            "started_at": "",
+            "started_epoch": 0.0,
+            "started_display": "",
+            "ended_at": "",
+            "ended_epoch": 0.0,
+            "markers": []
+        }
+
+    def _load_session_unlocked(self):
+        self._session = self._default_session()
+        if os.path.exists(self.session_file):
+            try:
+                with open(self.session_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        self._session.update(data)
+                        if not isinstance(self._session.get("markers"), list):
+                            self._session["markers"] = []
+            except Exception:
+                self._session = self._default_session()
+
+    def _save_session_unlocked(self):
+        os.makedirs(self.screenshots_dir, exist_ok=True)
+        tmp_path = self.session_file + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(self._session, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, self.session_file)
+
+    def start_shift_session(self):
+        with self._lock:
+            now = datetime.datetime.now()
+            now_epoch = time.time()
+            self._session = {
+                "active": True,
+                "session_id": now.strftime("%Y-%m-%d_%H-%M-%S"),
+                "started_at": now.isoformat(timespec="seconds"),
+                "started_epoch": now_epoch,
+                "started_display": now.strftime("%d.%m.%Y · %H:%M:%S"),
+                "ended_at": "",
+                "ended_epoch": 0.0,
+                "markers": []
+            }
+            self._save_session_unlocked()
+            return dict(self._session)
+
+    def end_shift_session(self):
+        with self._lock:
+            now = datetime.datetime.now()
+            self._session["active"] = False
+            self._session["ended_at"] = now.isoformat(timespec="seconds")
+            self._session["ended_epoch"] = time.time()
+            self._save_session_unlocked()
+            return dict(self._session)
+
+    def get_shift_state(self):
+        with self._lock:
+            s = self._session
+            active = bool(s.get("active", False))
+            started_epoch = float(s.get("started_epoch", 0.0) or 0.0)
+            ended_epoch = float(s.get("ended_epoch", 0.0) or 0.0)
+            if active and started_epoch > 0:
+                elapsed = max(0, int(time.time() - started_epoch))
+            elif started_epoch > 0 and ended_epoch >= started_epoch:
+                elapsed = max(0, int(ended_epoch - started_epoch))
+            else:
+                elapsed = 0
+
+            sid = s.get("session_id", "")
+            sit_count = 0
+            if sid:
+                for e in self._entries:
+                    if e.get("session_id") == sid and e.get("action_key") == "situation":
+                        sit_count += 1
+
+            return {
+                "active": active,
+                "session_id": sid,
+                "started_display": s.get("started_display", ""),
+                "elapsed_sec": elapsed,
+                "elapsed_str": format_duration_hms(elapsed),
+                "situations_count": sit_count,
+                "markers_count": len(s.get("markers", [])),
+            }
+
+    def add_timeline_marker(self, label, kind="log"):
+        """
+        Speichert während einer laufenden Dienst-Aufnahme einen Video-Zeitstempel
+        (z. B. wenn im Discord-Log-HUD eine Inhaftierung/Shoprob/Event geloggt wird).
+        """
+        with self._lock:
+            if not self._session.get("active", False):
+                return None
+            started_epoch = float(self._session.get("started_epoch", 0.0) or 0.0)
+            offset_sec = max(0, int(time.time() - started_epoch)) if started_epoch > 0 else 0
+            marker = {
+                "offset_sec": offset_sec,
+                "video_timestamp": format_duration_hms(offset_sec),
+                "wall_time": datetime.datetime.now().strftime("%H:%M:%S"),
+                "label": str(label).strip(),
+                "kind": kind,
+            }
+            self._session.setdefault("markers", []).append(marker)
+            self._save_session_unlocked()
+            return marker
+
+    def export_shift_timeline_text(self, session_id=None):
+        """
+        Erstellt eine fertige Kapitel-/Zeitstempel-Übersicht für die gesamte
+        Dienst-Aufnahme (Bodycam-Screenshots + Einsatz-Marker chronologisch sortiert).
+        """
+        with self._lock:
+            sid = session_id or self._session.get("session_id", "")
+            if not sid and self._entries:
+                sid = self._entries[0].get("session_id", "")
+
+            items = []
+            for e in self._entries:
+                if sid and e.get("session_id") != sid:
+                    continue
+                if "video_offset_sec" in e and e.get("video_offset_sec") is not None:
+                    off = int(e["video_offset_sec"])
+                    vts = e.get("video_timestamp") or format_duration_hms(off)
+                else:
+                    off = 0
+                    vts = "--:--:--"
+                note = (e.get("note") or "").strip()
+                desc = f"[{e.get('short_label', 'Bodycam')}]"
+                if note:
+                    desc += f" {note}"
+                else:
+                    desc += f" {e.get('title', '')}"
+                items.append((off, vts, e.get("display_time", ""), desc))
+
+            if sid and sid == self._session.get("session_id", ""):
+                for m in self._session.get("markers", []):
+                    off = int(m.get("offset_sec", 0))
+                    vts = m.get("video_timestamp") or format_duration_hms(off)
+                    items.append((off, vts, m.get("wall_time", ""), f"[Einsatz-Log] {m.get('label', '')}"))
+
+            items.sort(key=lambda x: x[0])
+
+            st = self.get_shift_state()
+            header_date = self._session.get("started_display") or datetime.datetime.now().strftime("%d.%m.%Y · %H:%M:%S")
+            status_txt = "LAUFEND" if st["active"] else f"Dauer: {st['elapsed_str']}"
+            lines = [f"LSPD Bodycam-Schicht ({header_date} | {status_txt})", "-" * 54]
+            if not items:
+                lines.append("Noch keine Einträge in dieser Schicht vorhanden.")
+            else:
+                for _, vts, wtime, desc in items:
+                    lines.append(f"{vts}  |  {desc}  ({wtime})")
+            return "\n".join(lines)
 
     def load(self):
         with self._lock:
@@ -714,6 +917,7 @@ class BodycamGalleryStore:
                             self._entries = data
                 except Exception:
                     self._entries = []
+            self._load_session_unlocked()
             self._sync_disk_unlocked()
             return list(self._entries)
 
@@ -820,21 +1024,32 @@ class BodycamGalleryStore:
         if not captured:
             return None
 
-        entry = {
-            "id": uuid.uuid4().hex[:12],
-            "filename": filename,
-            "action_key": meta["key"],
-            "title": meta["title"],
-            "short_label": meta["short_label"],
-            "badge": meta["badge"],
-            "color": meta["color"],
-            "timestamp": now.isoformat(timespec="microseconds"),
-            "display_time": now.strftime("%d.%m.%Y · %H:%M:%S"),
-            "note": str(note or "").strip(),
-            "macros": list(macros) if macros else list(meta["default_macros"]),
-        }
-
         with self._lock:
+            sid = ""
+            v_off = None
+            v_ts = ""
+            if self._session.get("active") and float(self._session.get("started_epoch", 0.0) or 0.0) > 0:
+                sid = self._session.get("session_id", "")
+                v_off = max(0, int(time.time() - float(self._session["started_epoch"])))
+                v_ts = format_duration_hms(v_off)
+
+            entry = {
+                "id": uuid.uuid4().hex[:12],
+                "filename": filename,
+                "action_key": meta["key"],
+                "title": meta["title"],
+                "short_label": meta["short_label"],
+                "badge": meta["badge"],
+                "color": meta["color"],
+                "timestamp": now.isoformat(timespec="microseconds"),
+                "display_time": now.strftime("%d.%m.%Y · %H:%M:%S"),
+                "note": str(note or "").strip(),
+                "macros": list(macros) if macros else list(meta["default_macros"]),
+                "session_id": sid,
+                "video_offset_sec": v_off,
+                "video_timestamp": v_ts,
+            }
+
             self._entries.insert(0, entry)
             self._save_unlocked()
         return entry
@@ -879,10 +1094,14 @@ class BodycamGalleryStore:
 
     def get_bodycam_status(self):
         """
-        Ermittelt den aktuellen Bodycam-Status anhand des letzten
-        Dienstbeginn- vs. Dienstende-Eintrags.
+        Ermittelt den aktuellen Bodycam-Status primär aus der aktiven Schicht-Session
+        (mit Fallback auf den letzten Dienstbeginn-/Dienstende-Screenshot).
         """
         with self._lock:
+            if self._session.get("session_id"):
+                if self._session.get("active"):
+                    return True, self._session.get("started_display", "")
+                return False, self._session.get("ended_at", "").replace("T", " · ")
             for e in self._entries:
                 ak = e.get("action_key")
                 if ak == "dienstbeginn":
@@ -954,10 +1173,11 @@ class BodycamController:
     def trigger_action_async(self, action_key, from_ui=False,
                              on_toast=None, on_hide_toast=None,
                              on_gallery_updated=None,
+                             on_status_changed=None,
                              qt_grab_fallback=None):
         """
-        Startet eine Bodycam-Aktion (Makros senden + automatischer Screenshot)
-        im Hintergrund-Thread, ohne die Qt-UI zu blockieren.
+        Startet eine Bodycam-Aktion (optional Aufnahme-Start/Stopp + Makros senden
+        + automatischer Screenshot + Video-Zeitstempel) im Hintergrund-Thread.
         """
         if action_key not in BODYCAM_ACTIONS:
             return False
@@ -971,10 +1191,27 @@ class BodycamController:
                 meta = BODYCAM_ACTIONS[action_key]
                 macros = bcfg.get("macros", {}).get(action_key) or meta["default_macros"]
                 auto_ss = bool(bcfg.get("auto_screenshot", True))
+                rec_hk = normalize_hotkey_str(bcfg.get("record_hotkey", ""))
+                auto_rec = bool(bcfg.get("auto_toggle_recording", True)) and bool(rec_hk)
 
                 # Wenn aus dem F12-Fenster ausgelöst wurde, kurz warten bis Fokus zurück im Spiel ist
                 if from_ui:
                     time.sleep(0.55)
+
+                was_active = self.store.get_shift_state().get("active", False)
+                rec_started = False
+                rec_stopped = False
+
+                # Bei Dienstbeginn: Aufnahme-Programm (OBS/ShadowPlay/Medal) zuerst starten + Schicht-Timer starten
+                if action_key == "dienstbeginn":
+                    if auto_rec and not was_active:
+                        self.log(f"[Bodycam] Starte Dienst-Aufnahme via Hotkey '{rec_hk}'")
+                        send_hotkey_combo(rec_hk)
+                        rec_started = True
+                        time.sleep(0.45)
+                    self.store.start_shift_session()
+                    if on_status_changed:
+                        on_status_changed()
 
                 self.log(f"[Bodycam] Starte Aktion '{action_key}' ({len(macros)} Makro-Zeilen)")
                 send_chat_macro_lines(
@@ -997,9 +1234,20 @@ class BodycamController:
                         qt_grab_fallback=qt_grab_fallback,
                     )
                     if entry:
-                        self.log(f"[Bodycam] Screenshot gespeichert: {entry['filename']}")
+                        self.log(f"[Bodycam] Screenshot gespeichert: {entry['filename']} (Video @ {entry.get('video_timestamp') or '--'})")
                     else:
                         self.log("[Bodycam] Warnung: Screenshot konnte nicht erstellt werden.")
+
+                # Bei Dienstende: NACH Makro & Screenshot die Aufnahme sauber beenden + Schicht schließen
+                if action_key == "dienstende":
+                    if auto_rec and was_active:
+                        time.sleep(0.8)
+                        self.log(f"[Bodycam] Beende Dienst-Aufnahme via Hotkey '{rec_hk}'")
+                        send_hotkey_combo(rec_hk)
+                        rec_stopped = True
+                    self.store.end_shift_session()
+                    if on_status_changed:
+                        on_status_changed()
 
                 # Akustisches Feedback
                 try:
@@ -1014,16 +1262,26 @@ class BodycamController:
                 except Exception:
                     pass
 
-                if on_gallery_updated and entry:
+                if on_gallery_updated and (entry or action_key in ("dienstbeginn", "dienstende")):
                     on_gallery_updated()
+                if on_status_changed:
+                    on_status_changed()
 
                 if on_toast:
+                    vts = entry.get("video_timestamp", "") if entry else ""
+                    vts_suffix = f" · Video @ {vts}" if vts else ""
+                    rec_suffix = ""
+                    if rec_started:
+                        rec_suffix = " · Aufnahme gestartet"
+                    elif rec_stopped:
+                        rec_suffix = " · Aufnahme gestoppt"
+
                     if auto_ss and entry:
-                        sub = f"Makros gesendet & Screenshot gespeichert ({entry['display_time']})"
+                        sub = f"Makros gesendet & Screenshot gespeichert{vts_suffix}{rec_suffix}"
                     elif auto_ss:
-                        sub = "Makros gesendet (Screenshot fehlgeschlagen)"
+                        sub = f"Makros gesendet (Screenshot fehlgeschlagen){rec_suffix}"
                     else:
-                        sub = "Makros erfolgreich in den Chat gesendet"
+                        sub = f"Makros erfolgreich in den Chat gesendet{rec_suffix}"
                     on_toast(f"Bodycam · {meta['short_label']}", sub, meta["color"])
 
             except Exception as e:

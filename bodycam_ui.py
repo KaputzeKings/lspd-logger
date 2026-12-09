@@ -179,6 +179,207 @@ class BodycamToastHUD(QWidget):
 
 
 # =============================================================================
+# 1b. LIVE "● REC" MINI-HUD (DAUERHAFT DEZENT IM SPIEL, 100% NO-ALTTAB)
+# =============================================================================
+
+class BodycamRecHUD(QWidget):
+    """
+    Kompakter Live-Bodycam-Indikator (● REC 01:24:10) für die gesamte Schicht.
+    100% No-AltTab & Click-Through (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).
+    """
+
+    def __init__(self, controller):
+        super().__init__()
+        self.controller = controller
+        self._no_activate = True
+        self._blink_on = True
+        self._warn_until = 0.0
+        self._init_ui()
+
+        self._tick_timer = QTimer(self)
+        self._tick_timer.timeout.connect(self.refresh_state)
+        self._tick_timer.start(1000)
+        self.refresh_state()
+
+    def _init_ui(self):
+        self.setWindowFlags(
+            Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+
+        try:
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOPMOST = 0x00000008
+            WS_EX_TOOLWINDOW = 0x00000080
+            old_style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ctypes.windll.user32.SetWindowLongW(
+                hwnd, GWL_EXSTYLE,
+                old_style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+            )
+        except Exception:
+            pass
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 4, 4, 4)
+
+        self.pill = QFrame()
+        self.pill.setObjectName("recPill")
+        lay = QHBoxLayout(self.pill)
+        lay.setContentsMargins(10, 6, 12, 6)
+        lay.setSpacing(7)
+
+        self.dot_lbl = QLabel()
+        self.dot_lbl.setFixedSize(9, 9)
+        lay.addWidget(self.dot_lbl)
+
+        self.main_lbl = QLabel("BODYCAM AUS")
+        lay.addWidget(self.main_lbl)
+
+        self.timer_lbl = QLabel("")
+        lay.addWidget(self.timer_lbl)
+
+        self.extra_lbl = QLabel("")
+        lay.addWidget(self.extra_lbl)
+
+        outer.addWidget(self.pill)
+
+    def flash_inactive_warning(self, duration_sec=7.0):
+        import time as _t
+        self._warn_until = _t.time() + float(duration_sec)
+        self.refresh_state()
+
+    def _reposition(self, pos_name):
+        screen = QApplication.primaryScreen()
+        if not screen:
+            return
+        geo = screen.availableGeometry()
+        m_x, m_y = 18, 18
+        w, h = self.width(), self.height()
+        if pos_name == "Oben Rechts":
+            x, y = geo.x() + geo.width() - w - m_x, geo.y() + m_y
+        elif pos_name == "Oben Mitte":
+            x, y = geo.x() + (geo.width() - w) // 2, geo.y() + m_y
+        elif pos_name == "Unten Links":
+            x, y = geo.x() + m_x, geo.y() + geo.height() - h - m_y
+        elif pos_name == "Unten Rechts":
+            x, y = geo.x() + geo.width() - w - m_x, geo.y() + geo.height() - h - m_y
+        else:  # Oben Links (Standard)
+            x, y = geo.x() + m_x, geo.y() + m_y
+        self.move(x, y)
+
+    def _ensure_topmost_noactivate(self):
+        try:
+            hwnd = int(self.winId())
+            HWND_TOPMOST = -1
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            SWP_SHOWWINDOW = 0x0040
+            ctypes.windll.user32.SetWindowPos(
+                hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            )
+        except Exception:
+            pass
+
+    def refresh_state(self):
+        import time as _t
+        bcfg = self.controller.get_bodycam_cfg()
+        mode = bcfg.get("rec_hud_mode", "always")
+        pos_name = bcfg.get("rec_hud_position", "Oben Links")
+        st = self.controller.store.get_shift_state()
+        active = bool(st.get("active", False))
+        warning = (not active) and (_t.time() < self._warn_until)
+
+        if mode == "off" and not warning:
+            if self.isVisible():
+                self.hide()
+            return
+
+        if mode == "active_only" and not active and not warning:
+            if self.isVisible():
+                self.hide()
+            return
+
+        self._blink_on = not self._blink_on
+
+        if active:
+            dot_col = "#ef4444" if self._blink_on else "#7f1d1d"
+            self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
+            self.pill.setStyleSheet("""
+                QFrame#recPill {
+                    background-color: rgba(12, 12, 16, 224);
+                    border: 1px solid rgba(239, 68, 68, 0.55);
+                    border-radius: 10px;
+                }
+            """)
+            self.main_lbl.setText("REC")
+            self.main_lbl.setStyleSheet("color: #f87171; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
+            self.timer_lbl.setText(st.get("elapsed_str", "00:00:00"))
+            self.timer_lbl.setStyleSheet("color: #f4f4f5; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
+            self.timer_lbl.setVisible(True)
+
+            sit_cnt = int(st.get("situations_count", 0))
+            mk_cnt = int(st.get("markers_count", 0))
+            parts = []
+            if sit_cnt > 0:
+                parts.append(f"{sit_cnt} Sit.")
+            if mk_cnt > 0:
+                parts.append(f"{mk_cnt} Logs")
+            if parts:
+                self.extra_lbl.setText("· " + " / ".join(parts))
+                self.extra_lbl.setStyleSheet("color: #a1a1aa; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+                self.extra_lbl.setVisible(True)
+            else:
+                self.extra_lbl.setVisible(False)
+        elif warning:
+            dot_col = "#f7bd2e" if self._blink_on else "#854d0e"
+            hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+            self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
+            self.pill.setStyleSheet("""
+                QFrame#recPill {
+                    background-color: rgba(24, 18, 8, 235);
+                    border: 1px solid #f7bd2e;
+                    border-radius: 10px;
+                }
+            """)
+            self.main_lbl.setText("BODYCAM AUS!")
+            self.main_lbl.setStyleSheet("color: #f7bd2e; font-size: 11px; font-weight: 800; background: transparent; border: none;")
+            self.timer_lbl.setText(f"Start: {hk_start}")
+            self.timer_lbl.setStyleSheet("color: #fef08a; font-size: 10px; font-weight: 700; background: transparent; border: none;")
+            self.timer_lbl.setVisible(True)
+            self.extra_lbl.setVisible(False)
+        else:
+            hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+            self.dot_lbl.setStyleSheet("background-color: #52525b; border-radius: 4px; border: none;")
+            self.pill.setStyleSheet("""
+                QFrame#recPill {
+                    background-color: rgba(12, 12, 16, 178);
+                    border: 1px solid rgba(63, 63, 70, 0.55);
+                    border-radius: 10px;
+                }
+            """)
+            self.main_lbl.setText("BODYCAM AUS")
+            self.main_lbl.setStyleSheet("color: #71717a; font-size: 10px; font-weight: 700; background: transparent; border: none;")
+            self.timer_lbl.setText(f"· {hk_start}")
+            self.timer_lbl.setStyleSheet("color: #52525b; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+            self.timer_lbl.setVisible(True)
+            self.extra_lbl.setVisible(False)
+
+        self.adjustSize()
+        self._reposition(pos_name)
+        if not self.isVisible():
+            self.show()
+            self._ensure_topmost_noactivate()
+
+
+# =============================================================================
 # 2. HOTKEY RECORDER BUTTON (FÜR EINSTELLUNGEN)
 # =============================================================================
 
@@ -559,7 +760,9 @@ class ScreenshotPreviewDialog(QDialog):
             font-size: 11px;
             font-weight: 800;
         """)
-        self.time_lbl.setText(f"{entry.get('display_time', '')}   ·   {entry.get('filename', '')}")
+        vts = entry.get("video_timestamp", "")
+        vts_part = f"   ·   Video @ {vts}" if vts else ""
+        self.time_lbl.setText(f"{entry.get('display_time', '')}{vts_part}   ·   {entry.get('filename', '')}")
         self.counter_lbl.setText(f"({self.index + 1} / {len(self.entries)})")
 
         self.btn_prev.setEnabled(self.index > 0)
@@ -754,6 +957,23 @@ class BodycamScreenshotCard(QFrame):
             font-weight: 700;
         """)
         meta_row.addWidget(badge)
+
+        vts = (self.entry.get("video_timestamp") or "").strip()
+        if vts:
+            v_badge = QLabel(f"Video {vts}")
+            v_badge.setToolTip("Exakte Stelle in deiner Dienst-Aufnahme seit Dienstbeginn")
+            v_badge.setStyleSheet("""
+                color: #f7bd2e;
+                background-color: rgba(247, 189, 46, 0.10);
+                border: 1px solid rgba(247, 189, 46, 0.35);
+                border-radius: 5px;
+                padding: 2px 6px;
+                font-size: 10px;
+                font-weight: 700;
+                font-family: Consolas, monospace;
+            """)
+            meta_row.addWidget(v_badge)
+
         meta_row.addStretch()
 
         ts_lbl = QLabel(self.entry.get("display_time", ""))
@@ -898,6 +1118,12 @@ class BodycamTabWidget(QWidget):
         top_lay.addWidget(self.status_sub)
 
         top_lay.addStretch()
+
+        self.btn_copy_timeline = QPushButton("Schicht-Timeline kopieren")
+        self.btn_copy_timeline.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_timeline.setToolTip("Kopiert alle Video-Zeitstempel (Bodycam & Einsatz-Logs) der aktuellen/letzten Schicht")
+        self.btn_copy_timeline.clicked.connect(self._copy_shift_timeline)
+        top_lay.addWidget(self.btn_copy_timeline)
 
         self.btn_manual_ss = QPushButton("Manueller Screenshot")
         self.btn_manual_ss.setCursor(Qt.PointingHandCursor)
@@ -1088,6 +1314,7 @@ class BodycamTabWidget(QWidget):
                 color: #ffffff;
             }}
         """
+        self.btn_copy_timeline.setStyleSheet(toolbar_btn_css)
         self.btn_manual_ss.setStyleSheet(toolbar_btn_css)
         self.btn_open_folder.setStyleSheet(toolbar_btn_css)
         self.btn_open_settings.setStyleSheet(toolbar_btn_css)
@@ -1216,20 +1443,26 @@ class BodycamTabWidget(QWidget):
             self._action_macro_labels[ak].setToolTip("\n".join(lines))
 
     def refresh_status(self):
-        active, ts = self.store.get_bodycam_status()
+        st = self.store.get_shift_state()
+        active = bool(st.get("active", False))
         if active:
-            self.status_pill.setText("● BODYCAM AKTIV")
+            self.status_pill.setText(f"● REC  {st.get('elapsed_str', '00:00:00')}")
             self.status_pill.setStyleSheet("""
-                background-color: rgba(75, 212, 163, 0.14);
-                color: #4bd4a3;
-                border: 1px solid rgba(75, 212, 163, 0.45);
+                background-color: rgba(239, 68, 68, 0.14);
+                color: #f87171;
+                border: 1px solid rgba(239, 68, 68, 0.48);
                 border-radius: 7px;
                 padding: 4px 10px;
                 font-size: 11px;
                 font-weight: 800;
+                font-family: Consolas, monospace;
             """)
-            self.status_sub.setText(f"Aktiviert am {ts}" if ts else "Aufnahme läuft")
+            ts = st.get("started_display", "")
+            mk = int(st.get("markers_count", 0))
+            extra = f" · {mk} Einsatz-Marker" if mk > 0 else ""
+            self.status_sub.setText(f"Dienst-Aufnahme läuft seit {ts}{extra}" if ts else "Aufnahme läuft")
         else:
+            _, ts = self.store.get_bodycam_status()
             self.status_pill.setText("● BODYCAM INAKTIV")
             self.status_pill.setStyleSheet("""
                 background-color: rgba(113, 113, 122, 0.14);
@@ -1240,7 +1473,17 @@ class BodycamTabWidget(QWidget):
                 font-size: 11px;
                 font-weight: 700;
             """)
-            self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
+            dur = st.get("elapsed_str", "")
+            if ts and dur and dur != "00:00:00":
+                self.status_sub.setText(f"Letzte Schicht beendet: {ts} (Dauer: {dur})")
+            else:
+                self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
+
+    def _copy_shift_timeline(self):
+        txt = self.store.export_shift_timeline_text()
+        QApplication.clipboard().setText(txt)
+        self.btn_copy_timeline.setText("Timeline kopiert ✓")
+        QTimer.singleShot(1800, lambda: self.btn_copy_timeline.setText("Schicht-Timeline kopieren"))
 
     def refresh_all(self):
         self.refresh_action_metadata()
