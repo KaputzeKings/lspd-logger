@@ -1,12 +1,24 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.4)
+# 👮‍♂️ LSPD Log Assistent (v1.5.5)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.4)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.5)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD, Bodycam-Makros mit automatischen Nachweis-Screenshots, Video-Zeitstempeln & Galerie** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.5
+
+* **Automatischer Aufnahmeprogramm-Check (Medal / OBS / ShadowPlay / ReLive):**
+  * Prüft bei **Dienstbeginn (`ALT + 1`)** sowie live im Bodycam-Tab über die Windows-Prozessliste, ob dein Aufnahmeprogramm (`Medal.exe`, `obs64.exe`, `NVIDIA Overlay.exe` oder eigener Prozess) wirklich läuft — und warnt sofort per Signalton & Toast, falls du es vergessen hast.
+* **Bodycam-Anforderungs-Assistent (Automatisch + Manuell):**
+  * **Discord-Überwachung:** Überwacht optional deinen Discord Anforderungs-Channel (Text-Channel *oder* Forum-Channel) auf deine `@Mention`, Reisepassnummer/Badge oder deinen Namen, liest Datum & Uhrzeit automatisch aus und benachrichtigt dich sofort per No-AltTab-Toast.
+  * **Exakter Zeitcode (±3 Min.):** Findet über dein persistentes **Schicht-Archiv** (exakte Aufnahme-Startzeit) und deinen Video-Ordner sofort die richtige Aufnahme und berechnet **Skip-Start (`-3 Min.`)**, **Exakte Uhrzeit** und **Clip-Ende (`+3 Min.`)**.
+  * **Bodycam skippen & verlustfrei schneiden:** Öffnet das passende Video direkt an `Zeitcode - 3 Min.` (VLC / MPV) oder schneidet mit einem Klick via **FFmpeg** verlustfrei (`-c copy`) einen fertigen **±3-Minuten-Clip (`.mp4`)** aus deiner langen Dienst-Aufnahme.
+  * **1-Klick Makro-Screenshots in Discord senden:** Wählt vollautomatisch die passenden Makro-Nachweise genau dieser Schicht aus (**Dienstbeginn** + **Abspeicherung / Situation gesichert / Dienstende** + ggf. **Uniformwechsel**) und lädt sie inklusive Zeitcode-Antworttext mit einem Klick direkt in den Discord-Anforderungs-Thread hoch!
 
 ---
 

@@ -86,6 +86,19 @@ BODYCAM_247_INFO = {
 }
 
 
+def get_default_video_dir():
+    user_home = os.path.expanduser("~")
+    for rel in [
+        os.path.join("Videos", "Medal", "Clips"),
+        os.path.join("Videos", "Medal"),
+        "Videos",
+    ]:
+        p = os.path.join(user_home, rel)
+        if os.path.isdir(p):
+            return p
+    return os.path.join(user_home, "Videos")
+
+
 def get_default_bodycam_config():
     return {
         "enabled": True,
@@ -100,6 +113,14 @@ def get_default_bodycam_config():
         "remind_if_inactive": True,
         "record_hotkey": "",
         "auto_toggle_recording": True,
+        "recorder_preset": "Medal (Full-Session)",
+        "recorder_process": "Medal.exe, MedalEncoder.exe",
+        "check_recorder_running": True,
+        "video_dir": get_default_video_dir(),
+        "request_channel_id": "",
+        "request_keywords": "",
+        "request_watch_enabled": True,
+        "request_buffer_minutes": 3,
         "hotkeys": {
             "dienstbeginn": "alt+1",
             "situation": "alt+2",
@@ -120,7 +141,9 @@ def merge_bodycam_config(loaded_bodycam):
     for k in ("enabled", "chat_key", "auto_screenshot", "paste_mode",
               "chat_open_delay_ms", "line_delay_ms", "screenshot_delay_ms",
               "rec_hud_mode", "rec_hud_position", "remind_if_inactive",
-              "auto_toggle_recording"):
+              "auto_toggle_recording", "recorder_preset", "recorder_process",
+              "check_recorder_running", "video_dir", "request_channel_id",
+              "request_keywords", "request_watch_enabled", "request_buffer_minutes"):
         if k in loaded_bodycam:
             cfg[k] = loaded_bodycam[k]
     if "record_hotkey" in loaded_bodycam:
@@ -743,10 +766,12 @@ class BodycamGalleryStore:
         self.screenshots_dir = os.path.join(base_dir, "bodycam_screenshots")
         self.index_file = os.path.join(self.screenshots_dir, "gallery_index.json")
         self.session_file = os.path.join(self.screenshots_dir, "bodycam_session.json")
+        self.shifts_file = os.path.join(self.screenshots_dir, "bodycam_shifts.json")
         self._lock = threading.RLock()
         os.makedirs(self.screenshots_dir, exist_ok=True)
         self._entries = []
         self._session = self._default_session()
+        self._shifts = []
         self.load()
 
     @staticmethod
@@ -781,6 +806,51 @@ class BodycamGalleryStore:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(self._session, f, indent=2, ensure_ascii=False)
         os.replace(tmp_path, self.session_file)
+        self._upsert_shift_archive_unlocked(self._session)
+
+    def _load_shifts_unlocked(self):
+        self._shifts = []
+        if os.path.exists(self.shifts_file):
+            try:
+                with open(self.shifts_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, list):
+                        self._shifts = data
+            except Exception:
+                self._shifts = []
+
+    def _upsert_shift_archive_unlocked(self, session_dict):
+        sid = session_dict.get("session_id")
+        if not sid:
+            return
+        snap = dict(session_dict)
+        snap["markers"] = list(session_dict.get("markers", []))
+        updated = False
+        for i, sh in enumerate(self._shifts):
+            if sh.get("session_id") == sid:
+                self._shifts[i] = snap
+                updated = True
+                break
+        if not updated:
+            self._shifts.insert(0, snap)
+        # Keep last 120 shifts sorted newest first
+        self._shifts.sort(key=lambda s: float(s.get("started_epoch", 0.0) or 0.0), reverse=True)
+        self._shifts = self._shifts[:120]
+        try:
+            tmp_path = self.shifts_file + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(self._shifts, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, self.shifts_file)
+        except Exception:
+            pass
+
+    def get_shifts_archive(self):
+        with self._lock:
+            out = [dict(s) for s in self._shifts]
+            cur_sid = self._session.get("session_id")
+            if cur_sid and not any(s.get("session_id") == cur_sid for s in out):
+                out.insert(0, dict(self._session))
+            return out
 
     def start_shift_session(self):
         with self._lock:
@@ -918,6 +988,7 @@ class BodycamGalleryStore:
                 except Exception:
                     self._entries = []
             self._load_session_unlocked()
+            self._load_shifts_unlocked()
             self._sync_disk_unlocked()
             return list(self._entries)
 
@@ -1201,9 +1272,31 @@ class BodycamController:
                 was_active = self.store.get_shift_state().get("active", False)
                 rec_started = False
                 rec_stopped = False
+                recorder_missing_warn = ""
 
-                # Bei Dienstbeginn: Aufnahme-Programm (OBS/ShadowPlay/Medal) zuerst starten + Schicht-Timer starten
+                # Bei Dienstbeginn: Prüfen ob Aufnahmeprogramm (Medal / OBS / ShadowPlay) läuft!
                 if action_key == "dienstbeginn":
+                    if bool(bcfg.get("check_recorder_running", True)):
+                        try:
+                            from bodycam_requests import check_recorder_process
+                            proc_ok, matched_proc, target_procs = check_recorder_process(
+                                bcfg.get("recorder_process", ""),
+                                bcfg.get("recorder_preset", "")
+                            )
+                            if not proc_ok and target_procs:
+                                preset_lbl = bcfg.get("recorder_preset") or target_procs[0]
+                                recorder_missing_warn = f"ACHTUNG: {preset_lbl} läuft NICHT!"
+                                self.log(f"[Bodycam Warnung] {recorder_missing_warn} (geprüft: {target_procs})")
+                                try:
+                                    self.play_beep(650, 140)
+                                    self.play_beep(520, 180)
+                                except Exception:
+                                    pass
+                            elif matched_proc:
+                                self.log(f"[Bodycam] Aufnahmeprogramm aktiv: {matched_proc}")
+                        except Exception as re_err:
+                            self.log(f"[Bodycam Process Check Error] {re_err}")
+
                     if auto_rec and not was_active:
                         self.log(f"[Bodycam] Starte Dienst-Aufnahme via Hotkey '{rec_hk}'")
                         send_hotkey_combo(rec_hk)
@@ -1282,7 +1375,14 @@ class BodycamController:
                         sub = f"Makros gesendet (Screenshot fehlgeschlagen){rec_suffix}"
                     else:
                         sub = f"Makros erfolgreich in den Chat gesendet{rec_suffix}"
-                    on_toast(f"Bodycam · {meta['short_label']}", sub, meta["color"])
+                    if recorder_missing_warn:
+                        on_toast(
+                            f"⚠ {recorder_missing_warn}",
+                            sub,
+                            "#f7bd2e"
+                        )
+                    else:
+                        on_toast(f"Bodycam · {meta['short_label']}", sub, meta["color"])
 
             except Exception as e:
                 self.log(f"[Bodycam Error] {e}")

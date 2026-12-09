@@ -873,6 +873,7 @@ class GrandCalculatorOverlay(QWidget):
     closed = Signal()
     bodycamActionRequested = Signal(str)
     openBodycamSettingsRequested = Signal()
+    openBodycamRequestsRequested = Signal()
 
     def __init__(self, theme_name=None, parent=None, bodycam_controller=None):
         super().__init__(parent)
@@ -1222,6 +1223,7 @@ class GrandCalculatorOverlay(QWidget):
             self.bodycam_tab = BodycamTabWidget(self.bodycam_controller, self.theme_data, parent=self)
             self.bodycam_tab.triggerMacroRequested.connect(self._on_bodycam_ui_action)
             self.bodycam_tab.openSettingsRequested.connect(self.openBodycamSettingsRequested.emit)
+            self.bodycam_tab.openRequestDialogRequested.connect(self.openBodycamRequestsRequested.emit)
             self.tabs.addTab(self.bodycam_tab, "Bodycam && Galerie")
 
         self.setup_bussgeld_tab()
@@ -3059,6 +3061,10 @@ class GrandCalculatorOverlay(QWidget):
     def refresh_bodycam_gallery(self):
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             self.bodycam_tab.refresh_all()
+
+    def set_pending_bodycam_requests(self, count):
+        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            self.bodycam_tab.set_pending_requests_count(count)
 
     def show_bodycam_gallery(self, toggle=False):
         if not hasattr(self, 'bodycam_tab') or self.bodycam_tab is None:

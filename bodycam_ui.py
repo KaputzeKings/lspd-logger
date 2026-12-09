@@ -5,7 +5,7 @@ import subprocess
 from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
     QFrame, QGridLayout, QLineEdit, QScrollArea, QMessageBox, QComboBox, QSizePolicy,
-    QInputDialog
+    QInputDialog, QCheckBox, QTextEdit, QFileDialog
 )
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QSize
 from PySide6.QtGui import QPixmap, QColor, QPainter, QIcon, QImage, QKeyEvent
@@ -14,7 +14,13 @@ from window_animator import WindowAnimator
 from bodycam_manager import (
     BODYCAM_ACTIONS, BODYCAM_ACTION_ORDER, BODYCAM_247_INFO,
     VK_TO_KEYNAME, MODIFIER_VKS, MODIFIER_ORDER,
-    normalize_hotkey_str, format_hotkey_display
+    normalize_hotkey_str, format_hotkey_display, format_duration_hms
+)
+from bodycam_requests import (
+    check_recorder_process, parse_german_datetime_from_text,
+    analyze_bodycam_request, open_video_at_offset, cut_video_clip_ffmpeg,
+    find_ffmpeg, build_proof_message_text, send_bodycam_proof_to_discord,
+    extract_discord_channel_id
 )
 
 
@@ -1071,13 +1077,15 @@ class BodycamScreenshotCard(QFrame):
 class BodycamTabWidget(QWidget):
     """
     4. Tab im F12-Fenster (und direkt per Alt+G / Tray erreichbar):
-    - Live Bodycam-Status (Aktiv / Inaktiv)
+    - Live Bodycam-Status (Aktiv / Inaktiv) & Aufnahmeprogramm-Status
     - 4 Schnellaktions-Karten (Dienstbeginn, Nach Situation, Dienstende, Uniformwechsel)
+    - Bodycam-Anforderung prüfen (Zeitcode ±3 Min., Video-Skip/Clip, Makros in Discord senden)
     - 24/7-Shop Bodycam-Hinweis (Westen M/W)
     - Vollständige, filter- & durchsuchbare Screenshot-Galerie mit Bezeichnungen
     """
     triggerMacroRequested = Signal(str)
     openSettingsRequested = Signal()
+    openRequestDialogRequested = Signal()
 
     def __init__(self, controller, theme_data, parent=None):
         super().__init__(parent)
@@ -1113,13 +1121,22 @@ class BodycamTabWidget(QWidget):
         self.status_pill = QLabel("● BODYCAM INAKTIV")
         top_lay.addWidget(self.status_pill)
 
+        self.recorder_pill = QLabel("")
+        top_lay.addWidget(self.recorder_pill)
+
         self.status_sub = QLabel("")
         self.status_sub.setStyleSheet("color: #71717a; font-size: 11px; background: transparent; border: none;")
         top_lay.addWidget(self.status_sub)
 
         top_lay.addStretch()
 
-        self.btn_copy_timeline = QPushButton("Schicht-Timeline kopieren")
+        self.btn_request_check = QPushButton("Bodycam-Anforderung")
+        self.btn_request_check.setCursor(Qt.PointingHandCursor)
+        self.btn_request_check.setToolTip("Prüft Uhrzeit -> berechnet exakten Video-Zeitcode (±3 Min.), skippt/schneidet Video & sendet Makro-Screenshots in Discord")
+        self.btn_request_check.clicked.connect(self.openRequestDialogRequested.emit)
+        top_lay.addWidget(self.btn_request_check)
+
+        self.btn_copy_timeline = QPushButton("Schicht-Timeline")
         self.btn_copy_timeline.setCursor(Qt.PointingHandCursor)
         self.btn_copy_timeline.setToolTip("Kopiert alle Video-Zeitstempel (Bodycam & Einsatz-Logs) der aktuellen/letzten Schicht")
         self.btn_copy_timeline.clicked.connect(self._copy_shift_timeline)
@@ -1314,6 +1331,21 @@ class BodycamTabWidget(QWidget):
                 color: #ffffff;
             }}
         """
+        self.btn_request_check.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(247, 189, 46, 0.14);
+                color: #f7bd2e;
+                border: 1px solid rgba(247, 189, 46, 0.45);
+                border-radius: 7px;
+                padding: 5px 11px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                background-color: #f7bd2e;
+                color: #0c0c0e;
+            }
+        """)
         self.btn_copy_timeline.setStyleSheet(toolbar_btn_css)
         self.btn_manual_ss.setStyleSheet(toolbar_btn_css)
         self.btn_open_folder.setStyleSheet(toolbar_btn_css)
@@ -1479,11 +1511,56 @@ class BodycamTabWidget(QWidget):
             else:
                 self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
 
+        # Aufnahmeprogramm-Status prüfen (Medal / OBS / ShadowPlay)
+        bcfg = self.controller.get_bodycam_cfg()
+        preset_lbl = bcfg.get("recorder_preset", "Aufnahme").split(" ")[0]
+        if bcfg.get("check_recorder_running", True):
+            proc_ok, matched_p, targets = check_recorder_process(
+                bcfg.get("recorder_process", ""),
+                bcfg.get("recorder_preset", "")
+            )
+            if not targets:
+                self.recorder_pill.setVisible(False)
+            elif proc_ok:
+                self.recorder_pill.setText(f"● {preset_lbl} AN")
+                self.recorder_pill.setToolTip(f"Aufnahmeprogramm läuft ({matched_p})")
+                self.recorder_pill.setStyleSheet("""
+                    background-color: rgba(75, 212, 163, 0.12);
+                    color: #4bd4a3;
+                    border: 1px solid rgba(75, 212, 163, 0.4);
+                    border-radius: 7px;
+                    padding: 4px 8px;
+                    font-size: 10px;
+                    font-weight: 700;
+                """)
+                self.recorder_pill.setVisible(True)
+            else:
+                self.recorder_pill.setText(f"● {preset_lbl} AUS!")
+                self.recorder_pill.setToolTip(f"Aufnahmeprogramm läuft nicht! Erwartet: {', '.join(targets)}")
+                self.recorder_pill.setStyleSheet("""
+                    background-color: rgba(247, 189, 46, 0.14);
+                    color: #f7bd2e;
+                    border: 1px solid rgba(247, 189, 46, 0.5);
+                    border-radius: 7px;
+                    padding: 4px 8px;
+                    font-size: 10px;
+                    font-weight: 800;
+                """)
+                self.recorder_pill.setVisible(True)
+        else:
+            self.recorder_pill.setVisible(False)
+
+    def set_pending_requests_count(self, count):
+        if count > 0:
+            self.btn_request_check.setText(f"Anforderungen ({count} NEU)")
+        else:
+            self.btn_request_check.setText("Bodycam-Anforderung")
+
     def _copy_shift_timeline(self):
         txt = self.store.export_shift_timeline_text()
         QApplication.clipboard().setText(txt)
         self.btn_copy_timeline.setText("Timeline kopiert ✓")
-        QTimer.singleShot(1800, lambda: self.btn_copy_timeline.setText("Schicht-Timeline kopieren"))
+        QTimer.singleShot(1800, lambda: self.btn_copy_timeline.setText("Schicht-Timeline"))
 
     def refresh_all(self):
         self.refresh_action_metadata()
@@ -1602,3 +1679,690 @@ class BodycamTabWidget(QWidget):
             self.refresh_all()
 
         QTimer.singleShot(280, _capture)
+
+
+# =============================================================================
+# 6. BODYCAM-ANFORDERUNG PRÜFEN, VIDEO SKIPPEN (±3 MIN) & MAKROS SENDEN
+# =============================================================================
+
+class BodycamRequestDialog(QDialog):
+    """
+    Assistent für Bodycam-Anforderungen:
+    - Prüft Aufnahmeprogramm-Status (Medal / OBS / ShadowPlay)
+    - Listet automatisch erkannte Discord-Anforderungen auf (oder manuelle Datum/Uhrzeit-Eingabe)
+    - Berechnet exakten Video-Zeitcode ±3 Minuten anhand der Aufnahme-Startzeit
+    - Öffnet das Video direkt am Skip-Zeitcode (VLC/MPV) oder schneidet ±3 Min. verlustfrei via FFmpeg aus
+    - Sammelt automatisch passende Makro-Screenshots (Dienstbeginn + Abspeicherung/Dienstende) & lädt sie mit 1 Klick in Discord hoch
+    """
+    _pollDone = Signal(list)
+    _clipDone = Signal(bool, str)
+    _uploadDone = Signal(bool, str)
+
+    def __init__(self, controller, request_store, token_getter, user_getter,
+                 poll_fn=None, theme_data=None, initial_request=None, parent=None):
+        super().__init__(parent)
+        self.controller = controller
+        self.store = controller.store
+        self.request_store = request_store
+        self.get_token = token_getter
+        self.get_user = user_getter
+        self.poll_fn = poll_fn
+        self.t = theme_data or {
+            "bg": "#0c0c0e", "surface": "#121216", "card_bg": "#16161b",
+            "border": "#23232b", "border_subtle": "#27272f",
+            "text": "#f4f4f5", "text_muted": "#a1a1aa", "accent": "#4bd4a3"
+        }
+        self._analysis = None
+        self._macro_checkboxes = []
+        self._manual_video_path = ""
+        self._last_cut_clip_path = ""
+        self._active_req_id = ""
+
+        self.setWindowTitle("LSPD Bodycam-Anforderung · Zeitcode, Video-Skip & Makro-Nachweis")
+        self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.Dialog)
+        self.resize(860, 740)
+        self.setMinimumSize(700, 580)
+
+        self._pollDone.connect(self._on_poll_finished)
+        self._clipDone.connect(self._on_clip_finished)
+        self._uploadDone.connect(self._on_upload_finished)
+
+        self._init_ui()
+        self._refresh_recorder_status()
+        self._refresh_detected_requests_combo()
+
+        if initial_request:
+            self._apply_detected_request(initial_request)
+        else:
+            self._run_analysis()
+
+    def _init_ui(self):
+        t = self.t
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {t['bg']};
+                color: {t['text']};
+            }}
+            QFrame#reqCard {{
+                background-color: {t['surface']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 10px;
+            }}
+            QLabel {{
+                color: {t['text']};
+                background: transparent;
+                border: none;
+            }}
+            QLineEdit, QComboBox, QTextEdit {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+                padding: 6px 10px;
+                font-size: 11px;
+            }}
+            QLineEdit:focus, QComboBox:focus, QTextEdit:focus {{
+                border: 1px solid #4bd4a3;
+            }}
+            QPushButton {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 8px;
+                padding: 7px 13px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #21212b;
+                border-color: #4bd4a3;
+                color: #ffffff;
+            }}
+            QCheckBox {{
+                color: {t['text']};
+                font-size: 11px;
+                font-weight: 600;
+                spacing: 8px;
+            }}
+            QCheckBox::indicator {{
+                width: 16px;
+                height: 16px;
+                border: 1px solid #32323e;
+                border-radius: 4px;
+                background: #111116;
+            }}
+            QCheckBox::indicator:checked {{
+                background: #4bd4a3;
+                border-color: #4bd4a3;
+            }}
+            QScrollBar:vertical {{
+                border: none;
+                background: transparent;
+                width: 7px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: #27272f;
+                border-radius: 3px;
+                min-height: 22px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: #4bd4a3;
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                height: 0px;
+                background: transparent;
+                border: none;
+            }}
+        """)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(10)
+
+        # Header
+        hdr = QHBoxLayout()
+        title_lbl = QLabel("<span style='font-size:15px; font-weight:800;'>BODYCAM-ANFORDERUNG</span> <span style='color:#71717a; font-size:11px;'>| Zeitcode ±3 Min., Video-Skip & Makro-Nachweis</span>")
+        hdr.addWidget(title_lbl)
+        hdr.addStretch()
+        self.rec_status_lbl = QLabel("")
+        hdr.addWidget(self.rec_status_lbl)
+        outer.addLayout(hdr)
+
+        # Scroll body
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("background: transparent; border: none;")
+        body = QWidget()
+        body.setStyleSheet("background: transparent;")
+        blay = QVBoxLayout(body)
+        blay.setContentsMargins(0, 0, 4, 0)
+        blay.setSpacing(10)
+
+        # --- CARD 1: EINGANG / UHRZEIT DER ANFORDERUNG ---
+        c1 = QFrame()
+        c1.setObjectName("reqCard")
+        c1l = QVBoxLayout(c1)
+        c1l.setContentsMargins(13, 10, 13, 11)
+        c1l.setSpacing(8)
+
+        c1_hdr = QHBoxLayout()
+        c1_hdr.addWidget(QLabel("<b style='font-size:12px;'>1. Anforderung & Uhrzeit prüfen</b>"))
+        c1_hdr.addStretch()
+        self.btn_poll_discord = QPushButton("Discord-Anforderungen jetzt prüfen")
+        self.btn_poll_discord.clicked.connect(self._poll_discord_now)
+        c1_hdr.addWidget(self.btn_poll_discord)
+        c1l.addLayout(c1_hdr)
+
+        det_row = QHBoxLayout()
+        det_row.setSpacing(8)
+        det_row.addWidget(QLabel("Erkannte Discord-Anfragen:"))
+        self.combo_detected = QComboBox()
+        self.combo_detected.currentIndexChanged.connect(self._on_detected_selected)
+        det_row.addWidget(self.combo_detected, 1)
+        c1l.addLayout(det_row)
+
+        inp_row = QHBoxLayout()
+        inp_row.setSpacing(8)
+        inp_row.addWidget(QLabel("Datum & Uhrzeit:"))
+        import datetime as _dt
+        self.dt_input = QLineEdit(_dt.datetime.now().strftime("%d.%m.%Y %H:%M"))
+        self.dt_input.setPlaceholderText("z. B. 09.12.2026 16:45 oder 16:45 Uhr")
+        self.dt_input.returnPressed.connect(self._run_analysis)
+        inp_row.addWidget(self.dt_input, 2)
+
+        bcfg = self.controller.get_bodycam_cfg()
+        inp_row.addWidget(QLabel("Puffer (± Min.):"))
+        self.buf_input = QLineEdit(str(bcfg.get("request_buffer_minutes", 3)))
+        self.buf_input.setFixedWidth(48)
+        self.buf_input.setAlignment(Qt.AlignCenter)
+        inp_row.addWidget(self.buf_input)
+
+        self.btn_analyze = QPushButton("Zeitcode && Makros berechnen")
+        self.btn_analyze.setStyleSheet("""
+            QPushButton {
+                background-color: #4bd4a3;
+                color: #0c0c0e;
+                border: none;
+                border-radius: 8px;
+                padding: 7px 14px;
+                font-size: 11px;
+                font-weight: 800;
+            }
+            QPushButton:hover { background-color: #34d399; }
+        """)
+        self.btn_analyze.clicked.connect(self._run_analysis)
+        inp_row.addWidget(self.btn_analyze)
+        c1l.addLayout(inp_row)
+
+        blay.addWidget(c1)
+
+        # --- CARD 2: VIDEO-ZEITCODE (±3 MIN.) & SKIP / CLIP-SCHNITT ---
+        c2 = QFrame()
+        c2.setObjectName("reqCard")
+        c2l = QVBoxLayout(c2)
+        c2l.setContentsMargins(13, 10, 13, 11)
+        c2l.setSpacing(8)
+
+        c2l.addWidget(QLabel("<b style='font-size:12px;'>2. Aufnahme-Zeitcode (±3 Min.) & Bodycam skippen</b>"))
+
+        self.lbl_shift_info = QLabel("Noch keine Analyse ausgeführt.")
+        self.lbl_shift_info.setWordWrap(True)
+        self.lbl_shift_info.setStyleSheet("color: #a1a1aa; font-size: 11px;")
+        c2l.addWidget(self.lbl_shift_info)
+
+        # Big Timecode Strip
+        tc_row = QHBoxLayout()
+        tc_row.setSpacing(8)
+        self.box_tc_start = self._make_tc_box("SKIP-START (-3 Min.)", "--:--:--", "#4bd4a3")
+        self.box_tc_exact = self._make_tc_box("EXAKTE UHRZEIT", "--:--:--", "#f7bd2e")
+        self.box_tc_end = self._make_tc_box("CLIP-ENDE (+3 Min.)", "--:--:--", "#5ea2ef")
+        tc_row.addWidget(self.box_tc_start[0], 1)
+        tc_row.addWidget(self.box_tc_exact[0], 1)
+        tc_row.addWidget(self.box_tc_end[0], 1)
+        c2l.addLayout(tc_row)
+
+        # Video file row
+        vid_row = QHBoxLayout()
+        vid_row.setSpacing(8)
+        self.lbl_video_file = QLabel("Video-Datei: —")
+        self.lbl_video_file.setStyleSheet("color: #d4d4d8; font-size: 11px;")
+        vid_row.addWidget(self.lbl_video_file, 1)
+
+        btn_pick_vid = QPushButton("Video manuell wählen...")
+        btn_pick_vid.clicked.connect(self._choose_manual_video)
+        vid_row.addWidget(btn_pick_vid)
+        c2l.addLayout(vid_row)
+
+        # Video action buttons
+        vact_row = QHBoxLayout()
+        vact_row.setSpacing(8)
+
+        self.btn_skip_video = QPushButton("Video ab Skip-Start öffnen")
+        self.btn_skip_video.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(94, 162, 239, 0.16);
+                color: #5ea2ef;
+                border: 1px solid rgba(94, 162, 239, 0.48);
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-weight: 700;
+            }
+            QPushButton:hover { background-color: #5ea2ef; color: #0c0c0e; }
+        """)
+        self.btn_skip_video.clicked.connect(self._open_skipped_video)
+        vact_row.addWidget(self.btn_skip_video, 1)
+
+        self.btn_cut_clip = QPushButton("±3 Min. Clip ausschneiden (MP4)")
+        self.btn_cut_clip.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(247, 189, 46, 0.14);
+                color: #f7bd2e;
+                border: 1px solid rgba(247, 189, 46, 0.45);
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-weight: 700;
+            }
+            QPushButton:hover { background-color: #f7bd2e; color: #0c0c0e; }
+        """)
+        self.btn_cut_clip.clicked.connect(self._cut_clip_now)
+        vact_row.addWidget(self.btn_cut_clip, 1)
+
+        self.btn_copy_tc = QPushButton("Zeitcode kopieren")
+        self.btn_copy_tc.clicked.connect(self._copy_timecode)
+        vact_row.addWidget(self.btn_copy_tc)
+
+        c2l.addLayout(vact_row)
+
+        self.lbl_video_status = QLabel("")
+        self.lbl_video_status.setWordWrap(True)
+        self.lbl_video_status.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 600;")
+        self.lbl_video_status.setVisible(False)
+        c2l.addWidget(self.lbl_video_status)
+
+        blay.addWidget(c2)
+
+        # --- CARD 3: PASSENDE MAKRO-SCREENSHOTS & IN DISCORD SENDEN ---
+        c3 = QFrame()
+        c3.setObjectName("reqCard")
+        c3l = QVBoxLayout(c3)
+        c3l.setContentsMargins(13, 10, 13, 11)
+        c3l.setSpacing(8)
+
+        c3l.addWidget(QLabel("<b style='font-size:12px;'>3. Passende Makro-Screenshots (Dienstbeginn & Abspeicherung) senden</b>"))
+
+        self.macros_list_widget = QWidget()
+        self.macros_list_layout = QVBoxLayout(self.macros_list_widget)
+        self.macros_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.macros_list_layout.setSpacing(5)
+        c3l.addWidget(self.macros_list_widget)
+
+        target_row = QHBoxLayout()
+        target_row.setSpacing(8)
+        target_row.addWidget(QLabel("Discord Ziel (Thread-Link / Channel-ID):"))
+        self.target_channel_input = QLineEdit(str(bcfg.get("request_channel_id", "")))
+        self.target_channel_input.setPlaceholderText("Discord Thread-Link oder Channel-ID einfügen...")
+        target_row.addWidget(self.target_channel_input, 1)
+        c3l.addLayout(target_row)
+
+        self.msg_preview_edit = QTextEdit()
+        self.msg_preview_edit.setFixedHeight(76)
+        c3l.addWidget(self.msg_preview_edit)
+
+        send_row = QHBoxLayout()
+        send_row.setSpacing(8)
+
+        self.btn_send_discord = QPushButton("Makro-Screenshots in Discord senden")
+        self.btn_send_discord.setStyleSheet("""
+            QPushButton {
+                background-color: #4bd4a3;
+                color: #0c0c0e;
+                border: none;
+                border-radius: 8px;
+                padding: 9px 18px;
+                font-size: 12px;
+                font-weight: 800;
+            }
+            QPushButton:hover { background-color: #34d399; }
+        """)
+        self.btn_send_discord.clicked.connect(self._send_proof_discord)
+        send_row.addWidget(self.btn_send_discord, 2)
+
+        self.btn_copy_msg = QPushButton("Nachricht kopieren")
+        self.btn_copy_msg.clicked.connect(self._copy_proof_text)
+        send_row.addWidget(self.btn_copy_msg, 1)
+
+        btn_close = QPushButton("Schließen")
+        btn_close.clicked.connect(self.accept)
+        send_row.addWidget(btn_close)
+
+        c3l.addLayout(send_row)
+
+        self.lbl_upload_status = QLabel("")
+        self.lbl_upload_status.setWordWrap(True)
+        self.lbl_upload_status.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 600;")
+        self.lbl_upload_status.setVisible(False)
+        c3l.addWidget(self.lbl_upload_status)
+
+        blay.addWidget(c3)
+        blay.addStretch()
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+
+    def _make_tc_box(self, caption, val, color):
+        frame = QFrame()
+        frame.setObjectName("tcBox")
+        frame.setStyleSheet("""
+            QFrame#tcBox {
+                background-color: #101014;
+                border: 1px solid #24242d;
+                border-radius: 8px;
+            }
+        """)
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(2)
+        c_lbl = QLabel(caption)
+        c_lbl.setStyleSheet("color: #71717a; font-size: 9px; font-weight: 700; background: transparent; border: none;")
+        v_lbl = QLabel(val)
+        v_lbl.setStyleSheet(f"color: {color}; font-size: 17px; font-weight: 800; font-family: Consolas, monospace; background: transparent; border: none;")
+        lay.addWidget(c_lbl)
+        lay.addWidget(v_lbl)
+        return frame, c_lbl, v_lbl
+
+    def _refresh_recorder_status(self):
+        bcfg = self.controller.get_bodycam_cfg()
+        preset_lbl = bcfg.get("recorder_preset", "Aufnahmeprogramm")
+        ok, matched, targets = check_recorder_process(
+            bcfg.get("recorder_process", ""), preset_lbl
+        )
+        if not targets:
+            self.rec_status_lbl.setText("● Prozess-Check aus")
+            self.rec_status_lbl.setStyleSheet("color: #71717a; font-size: 11px; font-weight: 600;")
+        elif ok:
+            self.rec_status_lbl.setText(f"● {matched} läuft")
+            self.rec_status_lbl.setStyleSheet("""
+                background-color: rgba(75, 212, 163, 0.14);
+                color: #4bd4a3;
+                border: 1px solid rgba(75, 212, 163, 0.4);
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 700;
+            """)
+        else:
+            self.rec_status_lbl.setText(f"● {preset_lbl.split(' ')[0]} läuft NICHT!")
+            self.rec_status_lbl.setStyleSheet("""
+                background-color: rgba(239, 68, 68, 0.16);
+                color: #f87171;
+                border: 1px solid rgba(239, 68, 68, 0.45);
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 800;
+            """)
+
+    def _refresh_detected_requests_combo(self):
+        self.combo_detected.blockSignals(True)
+        self.combo_detected.clear()
+        reqs = self.request_store.list_requests() if self.request_store else []
+        if not reqs:
+            self.combo_detected.addItem("Keine Discord-Anforderungen erkannt (manuell unten eingeben)", None)
+        else:
+            self.combo_detected.addItem(f"— {len(reqs)} erkannte Discord-Anforderung(en) auswählen —", None)
+            for r in reqs:
+                done_tag = "✓ " if r.get("handled") else "● "
+                lbl = f"{done_tag}[{r.get('requested_display', '?')}] {r.get('author', '')}: {r.get('title', '')[:55]}"
+                self.combo_detected.addItem(lbl, r)
+        self.combo_detected.blockSignals(False)
+
+    def _on_detected_selected(self):
+        req = self.combo_detected.currentData()
+        if req:
+            self._apply_detected_request(req)
+
+    def _apply_detected_request(self, req):
+        self._active_req_id = req.get("id", "")
+        if req.get("requested_iso"):
+            import datetime as _dt
+            try:
+                dt = _dt.datetime.fromisoformat(req["requested_iso"])
+                self.dt_input.setText(dt.strftime("%d.%m.%Y %H:%M"))
+            except Exception:
+                pass
+        if req.get("target_channel_id"):
+            self.target_channel_input.setText(str(req["target_channel_id"]))
+        self._run_analysis()
+
+    def _poll_discord_now(self):
+        if not self.poll_fn:
+            return
+        self.btn_poll_discord.setEnabled(False)
+        self.btn_poll_discord.setText("Prüfe Discord...")
+        import threading as _th
+
+        def worker():
+            try:
+                new_reqs = self.poll_fn() or []
+            except Exception:
+                new_reqs = []
+            self._pollDone.emit(new_reqs)
+
+        _th.Thread(target=worker, daemon=True).start()
+
+    def _on_poll_finished(self, new_reqs):
+        self.btn_poll_discord.setEnabled(True)
+        self.btn_poll_discord.setText("Discord-Anforderungen jetzt prüfen")
+        self._refresh_detected_requests_combo()
+        if new_reqs:
+            self._apply_detected_request(new_reqs[0])
+
+    def _choose_manual_video(self):
+        bcfg = self.controller.get_bodycam_cfg()
+        start_dir = bcfg.get("video_dir") or os.path.expanduser("~")
+        fp, _ = QFileDialog.getOpenFileName(
+            self, "Dienst-Aufnahme Video wählen", start_dir,
+            "Video-Dateien (*.mp4 *.mkv *.mov *.webm *.avi);;Alle Dateien (*.*)"
+        )
+        if fp:
+            self._manual_video_path = fp
+            self._run_analysis()
+
+    def _run_analysis(self):
+        raw_dt = self.dt_input.text().strip()
+        parsed_dt, _ = parse_german_datetime_from_text(raw_dt)
+        if not parsed_dt:
+            self.lbl_shift_info.setText("<span style='color:#f87171;'>Uhrzeit konnte nicht erkannt werden. Beispiel: <b>09.12.2026 16:45</b> oder <b>16:45</b></span>")
+            return
+
+        try:
+            buf_min = max(1, min(30, int(self.buf_input.text().strip() or "3")))
+        except Exception:
+            buf_min = 3
+
+        bcfg = self.controller.get_bodycam_cfg()
+        vdir = bcfg.get("video_dir", "")
+        analysis = analyze_bodycam_request(parsed_dt, self.store, video_dir=vdir, buffer_minutes=buf_min)
+
+        if self._manual_video_path and os.path.isfile(self._manual_video_path):
+            analysis["matched_video"] = {
+                "path": self._manual_video_path,
+                "filename": os.path.basename(self._manual_video_path),
+                "size_mb": round(os.path.getsize(self._manual_video_path) / (1024 * 1024), 1),
+            }
+
+        self._analysis = analysis
+
+        # Update timecode boxes
+        self.box_tc_start[1].setText(f"SKIP-START (-{buf_min} Min.)")
+        self.box_tc_end[1].setText(f"CLIP-ENDE (+{buf_min} Min.)")
+        self.box_tc_start[2].setText(analysis["skip_start_tc"])
+        self.box_tc_exact[2].setText(analysis["exact_tc"])
+        self.box_tc_end[2].setText(analysis["clip_end_tc"])
+
+        if analysis["rec_start_epoch"]:
+            src_txt = {
+                "shift": "Schicht-Startzeit (Dienstbeginn)",
+                "video_synced": "Schicht + Video-Datei synchronisiert",
+                "video_only": "Video-Datei Startzeit",
+            }.get(analysis["rec_source"], "")
+            self.lbl_shift_info.setText(
+                f"<span style='color:#4bd4a3; font-weight:700;'>✓ Passende Aufnahme gefunden!</span> "
+                f"Start: <b style='color:#f4f4f5;'>{analysis['rec_start_display']}</b> "
+                f"<span style='color:#71717a;'>({src_txt})</span>"
+            )
+        else:
+            self.lbl_shift_info.setText(
+                f"<span style='color:#f7bd2e; font-weight:700;'>Keine Schicht-Aufnahme für {analysis['requested_display']} gefunden.</span> "
+                f"<span style='color:#a1a1aa;'>Prüfe den Video-Ordner in den Einstellungen oder wähle die Video-Datei manuell aus.</span>"
+            )
+
+        mv = analysis.get("matched_video")
+        if mv:
+            self.lbl_video_file.setText(f"Video-Datei: <b style='color:#f4f4f5;'>{mv['filename']}</b> <span style='color:#71717a;'>({mv.get('size_mb', '?')} MB)</span>")
+            self.lbl_video_file.setToolTip(mv["path"])
+            self.btn_skip_video.setEnabled(True)
+            self.btn_skip_video.setText(f"Video ab {analysis['skip_start_tc']} öffnen (Skip)")
+            self.btn_cut_clip.setEnabled(bool(find_ffmpeg()) and analysis["skip_start_sec"] is not None)
+            self.btn_cut_clip.setText(f"±{buf_min} Min. Clip ausschneiden (MP4)")
+        else:
+            self.lbl_video_file.setText("Video-Datei: <span style='color:#71717a;'>Keine passende Videodatei im Aufnahme-Ordner gefunden</span>")
+            self.btn_skip_video.setEnabled(False)
+            self.btn_cut_clip.setEnabled(False)
+
+        # Populate matching macro screenshots list
+        while self.macros_list_layout.count():
+            it = self.macros_list_layout.takeAt(0)
+            w = it.widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._macro_checkboxes = []
+
+        entries = analysis.get("matched_entries", [])
+        pre_ids = analysis.get("preselected_ids", set())
+        if not entries:
+            no_lbl = QLabel("Keine Bodycam-Makro-Screenshots für diesen Zeitraum gefunden.")
+            no_lbl.setStyleSheet("color: #71717a; font-size: 11px; padding: 6px 0;")
+            self.macros_list_layout.addWidget(no_lbl)
+        else:
+            for e in entries:
+                ak = e.get("action_key", "situation")
+                meta = BODYCAM_ACTIONS.get(ak, BODYCAM_ACTIONS["situation"])
+                vts = f" · Video {e['video_timestamp']}" if e.get("video_timestamp") else ""
+                note = f" — {e['note']}" if e.get("note") else ""
+                cb = QCheckBox(f"[{e.get('short_label', meta['short_label'])}]  {e.get('display_time', '')}{vts}{note}")
+                cb.setChecked(e["id"] in pre_ids)
+                cb.stateChanged.connect(self._update_proof_preview_text)
+                self.macros_list_layout.addWidget(cb)
+                self._macro_checkboxes.append((cb, e))
+
+        self._update_proof_preview_text()
+
+    def _get_selected_entries(self):
+        return [e for cb, e in self._macro_checkboxes if cb.isChecked()]
+
+    def _update_proof_preview_text(self):
+        if not self._analysis:
+            return
+        sel = self._get_selected_entries()
+        self.msg_preview_edit.setPlainText(build_proof_message_text(self._analysis, sel))
+
+    def _open_skipped_video(self):
+        if not self._analysis or not self._analysis.get("matched_video"):
+            return
+        vp = self._analysis["matched_video"]["path"]
+        start_sec = self._analysis.get("skip_start_sec") or 0
+        QApplication.clipboard().setText(format_duration_hms(start_sec))
+        kind, msg = open_video_at_offset(vp, start_sec)
+        self.lbl_video_status.setText(msg)
+        self.lbl_video_status.setStyleSheet(
+            "color: #4bd4a3; font-size: 11px; font-weight: 600;" if kind != "error" else "color: #f87171; font-size: 11px; font-weight: 600;"
+        )
+        self.lbl_video_status.setVisible(True)
+
+    def _cut_clip_now(self):
+        if not self._analysis or not self._analysis.get("matched_video"):
+            return
+        vp = self._analysis["matched_video"]["path"]
+        s_sec = self._analysis.get("skip_start_sec") or 0
+        e_sec = self._analysis.get("clip_end_sec") or (s_sec + 360)
+        tag = self._analysis["requested_dt"].strftime("%d-%m_%H-%M")
+
+        self.btn_cut_clip.setEnabled(False)
+        self.btn_cut_clip.setText("Schneide Clip (verlustfrei)...")
+        self.lbl_video_status.setText("FFmpeg schneidet ±Minuten-Clip verlustfrei aus...")
+        self.lbl_video_status.setStyleSheet("color: #f7bd2e; font-size: 11px; font-weight: 600;")
+        self.lbl_video_status.setVisible(True)
+
+        import threading as _th
+
+        def worker():
+            ok, out = cut_video_clip_ffmpeg(vp, s_sec, e_sec, self.store.base_dir, label_tag=tag)
+            self._clipDone.emit(ok, out)
+
+        _th.Thread(target=worker, daemon=True).start()
+
+    def _on_clip_finished(self, ok, out):
+        buf = self._analysis.get("buffer_minutes", 3) if self._analysis else 3
+        self.btn_cut_clip.setEnabled(True)
+        self.btn_cut_clip.setText(f"±{buf} Min. Clip ausschneiden (MP4)")
+        if ok:
+            self._last_cut_clip_path = out
+            self.lbl_video_status.setText(f"✓ Clip gespeichert: {os.path.basename(out)} (öffnet im Explorer)")
+            self.lbl_video_status.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 700;")
+            _reveal_in_explorer(out)
+        else:
+            self.lbl_video_status.setText(f"Fehler beim Clip-Schnitt: {out}")
+            self.lbl_video_status.setStyleSheet("color: #f87171; font-size: 11px; font-weight: 600;")
+        self.lbl_video_status.setVisible(True)
+
+    def _copy_timecode(self):
+        if not self._analysis:
+            return
+        txt = f"{self._analysis['skip_start_tc']} - {self._analysis['clip_end_tc']} (Exakt: {self._analysis['exact_tc']})"
+        QApplication.clipboard().setText(txt)
+        self.btn_copy_tc.setText("Kopiert ✓")
+        QTimer.singleShot(1400, lambda: self.btn_copy_tc.setText("Zeitcode kopieren"))
+
+    def _copy_proof_text(self):
+        QApplication.clipboard().setText(self.msg_preview_edit.toPlainText())
+        self.btn_copy_msg.setText("Kopiert ✓")
+        QTimer.singleShot(1400, lambda: self.btn_copy_msg.setText("Nachricht kopieren"))
+
+    def _send_proof_discord(self):
+        target = extract_discord_channel_id(self.target_channel_input.text().strip())
+        if not target:
+            QMessageBox.warning(self, "Ziel fehlt", "Bitte gib eine Discord Channel-ID oder einen Thread-Link für die Bodycam-Anforderung ein!")
+            return
+
+        sel = self._get_selected_entries()
+        fpaths = [self.store.get_filepath(e) for e in sel]
+        msg_txt = self.msg_preview_edit.toPlainText().strip()
+        if not fpaths and not msg_txt:
+            return
+
+        self.btn_send_discord.setEnabled(False)
+        self.btn_send_discord.setText("Sende Makro-Screenshots an Discord...")
+        import threading as _th
+
+        def worker():
+            tok = self.get_token() if self.get_token else None
+            ok, info = send_bodycam_proof_to_discord(tok, target, msg_txt, fpaths)
+            self._uploadDone.emit(ok, info)
+
+        _th.Thread(target=worker, daemon=True).start()
+
+    def _on_upload_finished(self, ok, info):
+        self.btn_send_discord.setEnabled(True)
+        self.btn_send_discord.setText("Makro-Screenshots in Discord senden")
+        self.lbl_upload_status.setText(("✓ " if ok else "Fehler: ") + str(info))
+        self.lbl_upload_status.setStyleSheet(
+            "color: #4bd4a3; font-size: 11px; font-weight: 700;" if ok else "color: #f87171; font-size: 11px; font-weight: 600;"
+        )
+        self.lbl_upload_status.setVisible(True)
+        if ok and self._active_req_id and self.request_store:
+            self.request_store.mark_handled(self._active_req_id, True)
+            self._refresh_detected_requests_combo()

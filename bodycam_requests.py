@@ -1,0 +1,842 @@
+import os
+import re
+import json
+import time
+import shutil
+import ctypes
+import datetime
+import subprocess
+from ctypes import wintypes
+
+import requests
+
+from bodycam_manager import format_duration_hms, BODYCAM_ACTIONS
+
+try:
+    import cv2
+except Exception:
+    cv2 = None
+
+
+# =============================================================================
+# 1. AUFNAHMEPROGRAMM PROZESS-CHECK (WIN32 TOOLHELP32, KEIN KONSOLE-FLACKERN)
+# =============================================================================
+
+RECORDER_PRESETS = {
+    "Medal (Full-Session)": {
+        "processes": "Medal.exe, MedalEncoder.exe",
+        "subdir": os.path.join("Videos", "Medal", "Clips"),
+    },
+    "OBS Studio": {
+        "processes": "obs64.exe, obs32.exe",
+        "subdir": "Videos",
+    },
+    "NVIDIA App / ShadowPlay": {
+        "processes": "NVIDIA Overlay.exe, NVIDIA Share.exe, nvcontainer.exe",
+        "subdir": "Videos",
+    },
+    "AMD Software / ReLive": {
+        "processes": "AMDRSServ.exe, RadeonSoftware.exe",
+        "subdir": "Videos",
+    },
+    "Benutzerdefiniert": {
+        "processes": "",
+        "subdir": "Videos",
+    },
+}
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def list_running_process_names():
+    """Liest alle laufenden Windows-Prozessnamen blitzschnell über CreateToolhelp32Snapshot."""
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.restype = wintypes.BOOL
+
+    names = set()
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return names
+    try:
+        pe = _PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if k32.Process32FirstW(snap, ctypes.byref(pe)):
+            while True:
+                if pe.szExeFile:
+                    names.add(pe.szExeFile.lower())
+                if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                    break
+    finally:
+        k32.CloseHandle(snap)
+    return names
+
+
+def check_recorder_process(process_spec, preset_name=""):
+    """
+    Prüft, ob mindestens einer der konfigurierten Aufnahme-Prozesse läuft.
+    Gibt (is_running: bool, matched_name: str, target_list: list[str]) zurück.
+    """
+    spec = (process_spec or "").strip()
+    if not spec and preset_name in RECORDER_PRESETS:
+        spec = RECORDER_PRESETS[preset_name]["processes"]
+
+    targets = [p.strip() for p in re.split(r"[,;|\n]+", spec) if p.strip()]
+    if not targets:
+        return True, "", []
+
+    running = list_running_process_names()
+    for t in targets:
+        tl = t.lower()
+        tl_exe = tl if tl.endswith(".exe") else tl + ".exe"
+        if tl in running or tl_exe in running:
+            return True, t, targets
+        # Teilmatch (z.B. 'medal' trifft 'medal.exe')
+        for r in running:
+            if tl in r:
+                return True, r, targets
+    return False, "", targets
+
+
+# =============================================================================
+# 2. DEUTSCHER DATUMS- & UHRZEIT-PARSER FÜR BODYCAM-ANFORDERUNGEN
+# =============================================================================
+
+def parse_german_datetime_from_text(text, reference_dt=None):
+    """
+    Extrahiert Datum und Uhrzeit aus einem deutschen Anforderungstext.
+    Beispiele:
+      '09.12.2026 16:45' / '09.12.2026 um 16:45 Uhr' / '09.12. 16:45:12'
+      '2026-12-09 16:45' / 'heute um 16:45 Uhr' / '16:45'
+    Gibt (datetime | None, matched_str) zurück.
+    """
+    if not text:
+        return None, ""
+    ref = reference_dt or datetime.datetime.now()
+    s = str(text).strip()
+
+    # 1. Vollständiges deutsches Datum + Uhrzeit: DD.MM.YYYY ... HH:MM(:SS)
+    m = re.search(
+        r"(\d{1,2})\.(\d{1,2})\.(\d{2,4})?\s*(?:um|gegen|ab|ca\.?|[-–|,])?\s*(\d{1,2})[:.](\d{2})(?::(\d{2}))?",
+        s, re.IGNORECASE
+    )
+    if m:
+        day, month = int(m.group(1)), int(m.group(2))
+        yr_raw = m.group(3)
+        if yr_raw:
+            year = int(yr_raw)
+            if year < 100:
+                year += 2000
+        else:
+            year = ref.year
+        hr, mn, sc = int(m.group(4)), int(m.group(5)), int(m.group(6) or 0)
+        try:
+            return datetime.datetime(year, month, day, hr, mn, sc), m.group(0).strip()
+        except ValueError:
+            pass
+
+    # 2. ISO-Datum + Uhrzeit: YYYY-MM-DD HH:MM(:SS)
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})\s*[T ]?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+    if m:
+        try:
+            dt = datetime.datetime(
+                int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                int(m.group(4)), int(m.group(5)), int(m.group(6) or 0)
+            )
+            return dt, m.group(0).strip()
+        except ValueError:
+            pass
+
+    # 3. Uhrzeit und Datum getrennt im selben Text
+    date_part = None
+    md = re.search(r"(\d{1,2})\.(\d{1,2})\.(\d{2,4})?", s)
+    if md:
+        d, mo = int(md.group(1)), int(md.group(2))
+        yr = int(md.group(3)) if md.group(3) else ref.year
+        if yr < 100:
+            yr += 2000
+        try:
+            date_part = datetime.date(yr, mo, d)
+        except ValueError:
+            date_part = None
+    elif re.search(r"\bgestern\b", s, re.IGNORECASE):
+        date_part = (ref - datetime.timedelta(days=1)).date()
+
+    # 4. Nur Uhrzeit: HH:MM(:SS) (bevorzugt mit 'Uhr' oder 'um/ca.')
+    mt = re.search(r"(?:um|gegen|ca\.?)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:uhr)?", s, re.IGNORECASE)
+    if mt:
+        hr, mn, sc = int(mt.group(1)), int(mt.group(2)), int(mt.group(3) or 0)
+        if 0 <= hr <= 23 and 0 <= mn <= 59 and 0 <= sc <= 59:
+            base_date = date_part or ref.date()
+            try:
+                dt = datetime.datetime(base_date.year, base_date.month, base_date.day, hr, mn, sc)
+                # Falls kein Datum angegeben und Uhrzeit > 15 Min. in der Zukunft liegt -> wahrscheinlich gestern
+                if date_part is None and dt > ref + datetime.timedelta(minutes=15):
+                    dt = dt - datetime.timedelta(days=1)
+                return dt, mt.group(0).strip()
+            except ValueError:
+                pass
+
+    return None, ""
+
+
+# =============================================================================
+# 3. VIDEO-SCANNER, ZEITCODE-BERECHNUNG (±3 MIN), SKIP & FFMPEG CLIP-CUTTER
+# =============================================================================
+
+VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".webm", ".avi", ".flv")
+
+
+def get_video_duration_sec(video_path):
+    """Ermittelt die Videolänge in Sekunden über OpenCV (schnell) oder ffprobe."""
+    if cv2 is not None:
+        try:
+            cap = cv2.VideoCapture(video_path)
+            if cap.isOpened():
+                fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
+                frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
+                cap.release()
+                if fps > 0.1 and frames > 0:
+                    return float(frames / fps)
+            else:
+                cap.release()
+        except Exception:
+            pass
+
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            res = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", video_path],
+                capture_output=True, text=True, timeout=6,
+                creationflags=0x08000000
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return float(res.stdout.strip())
+        except Exception:
+            pass
+    return 0.0
+
+
+def scan_video_recordings(video_dir, max_files=200):
+    """
+    Durchsucht den Aufnahme-Ordner (inkl. Unterordner) nach Video-Dateien und
+    berechnet geschätzte Start-/Endzeiten.
+    """
+    if not video_dir or not os.path.isdir(video_dir):
+        return []
+
+    found = []
+    for root, dirs, files in os.walk(video_dir):
+        # Keine generierten Beweis-Clips erneut einscannen
+        dirs[:] = [d for d in dirs if d.lower() not in ("clips_export", "__pycache__", "thumbnails", "temp")]
+        for fn in files:
+            if fn.lower().endswith(VIDEO_EXTENSIONS):
+                fp = os.path.join(root, fn)
+                try:
+                    st = os.stat(fp)
+                    found.append((st.st_mtime, st.st_ctime, st.st_size, fp))
+                except Exception:
+                    pass
+
+    found.sort(key=lambda x: x[0], reverse=True)
+    results = []
+    for mtime, ctime, size, fp in found[:max_files]:
+        if size < 100_000:  # <100 KB ignorieren (kaputte/leere Temp-Dateien)
+            continue
+        results.append({
+            "path": fp,
+            "filename": os.path.basename(fp),
+            "mtime": mtime,
+            "ctime": ctime,
+            "size_mb": round(size / (1024 * 1024), 1),
+        })
+    return results
+
+
+def find_matching_video_for_time(video_dir, target_epoch, shift_start_epoch=None, shift_end_epoch=None):
+    """
+    Findet die passende Dienst-Aufnahme-Datei (.mp4/.mkv/...) für den gesuchten Zeitpunkt.
+    Nutzt Dateizeit + Videodauer (Startzeit ≈ mtime - duration, oder ctime).
+    """
+    videos = scan_video_recordings(video_dir)
+    if not videos:
+        return None
+
+    best = None
+    best_score = float("inf")
+
+    for v in videos:
+        # Grober Vorfilter: Datei muss zeitlich in der Nähe des Ziels liegen (±18 Std.)
+        if abs(v["mtime"] - target_epoch) > 18 * 3600 and abs(v["ctime"] - target_epoch) > 18 * 3600:
+            continue
+
+        dur = get_video_duration_sec(v["path"])
+        if dur > 1.0:
+            est_start = v["mtime"] - dur
+            est_end = v["mtime"]
+        else:
+            est_start = min(v["ctime"], v["mtime"])
+            est_end = v["mtime"]
+
+        v["duration_sec"] = dur
+        v["est_start_epoch"] = est_start
+        v["est_end_epoch"] = est_end
+
+        # 1. Perfekter Treffer: target_epoch liegt im Video-Zeitraum (mit ±3 Min. Toleranz)
+        if (est_start - 180) <= target_epoch <= (est_end + 180):
+            # Wenn Schicht bekannt ist, bevorzuge Video dessen Startzeit nah an shift_start_epoch liegt
+            if shift_start_epoch:
+                score = abs(est_start - shift_start_epoch)
+            else:
+                score = 0.0
+            if score < best_score:
+                best_score = score
+                best = v
+        # 2. Alternativ: Video überlappt mit Schicht-Start
+        elif shift_start_epoch and abs(est_start - shift_start_epoch) <= 600:
+            score = 1000.0 + abs(est_start - shift_start_epoch)
+            if score < best_score:
+                best_score = score
+                best = v
+
+    return best
+
+
+def analyze_bodycam_request(requested_dt, store, video_dir="", buffer_minutes=3):
+    """
+    Kern-Analyse für eine Bodycam-Anforderung (z.B. '09.12.2026 16:45'):
+    1. Sucht die zugehörige Schicht aus bodycam_shifts.json (exakte Start-Uhrzeit)
+    2. Sucht die passende Video-Datei im Aufnahme-Ordner
+    3. Berechnet exakten Zeitcode sowie [Zeitcode - 3 Min.] bis [Zeitcode + 3 Min.]
+    4. Sammelt automatisch die passenden Makro-Screenshots (Dienstbeginn + Abspeicherung/Dienstende)
+    """
+    req_epoch = requested_dt.timestamp()
+    buf_sec = max(1, int(buffer_minutes or 3)) * 60
+
+    # 1. Passende Schicht im Archiv suchen
+    shifts = store.get_shifts_archive()
+    matched_shift = None
+    now_epoch = time.time()
+
+    for sh in shifts:
+        s_start = float(sh.get("started_epoch", 0.0) or 0.0)
+        if s_start <= 0:
+            continue
+        is_active = bool(sh.get("active", False))
+        s_end = now_epoch if is_active else float(sh.get("ended_epoch", 0.0) or 0.0)
+        if s_end <= s_start:
+            # Falls Dienstende nie gedrückt wurde, nimm max 12 Std. Schichtfenster an
+            s_end = s_start + 12 * 3600
+        if (s_start - 180) <= req_epoch <= (s_end + 600):
+            matched_shift = sh
+            break
+
+    shift_start = float(matched_shift.get("started_epoch", 0.0)) if matched_shift else None
+    shift_end = None
+    if matched_shift:
+        shift_end = now_epoch if matched_shift.get("active") else float(matched_shift.get("ended_epoch", 0.0) or 0.0)
+
+    # 2. Passende Video-Datei im Aufnahme-Ordner suchen
+    matched_video = find_matching_video_for_time(
+        video_dir=video_dir,
+        target_epoch=req_epoch,
+        shift_start_epoch=shift_start,
+        shift_end_epoch=shift_end,
+    )
+
+    # 3. Referenz-Startzeit bestimmen (Schicht-Start hat Vorrang falls vorhanden, sonst Video-Start)
+    rec_start_epoch = None
+    rec_source = "none"
+    if shift_start and shift_start > 0:
+        rec_start_epoch = shift_start
+        rec_source = "shift"
+        # Falls Video vorhanden und innerhalb von 10 Min. zur Schicht gestartet wurde, ist Video-Start für Player-Skip noch genauer!
+        if matched_video and matched_video.get("duration_sec", 0) > 10:
+            v_start = matched_video["est_start_epoch"]
+            if abs(v_start - shift_start) <= 600:
+                rec_start_epoch = v_start
+                rec_source = "video_synced"
+    elif matched_video:
+        rec_start_epoch = matched_video["est_start_epoch"]
+        rec_source = "video_only"
+
+    exact_sec = None
+    skip_start_sec = None
+    clip_end_sec = None
+    exact_tc = "--:--:--"
+    skip_start_tc = "--:--:--"
+    clip_end_tc = "--:--:--"
+    rec_start_display = "Unbekannt"
+
+    if rec_start_epoch is not None:
+        rec_start_display = datetime.datetime.fromtimestamp(rec_start_epoch).strftime("%d.%m.%Y · %H:%M:%S")
+        exact_sec = max(0, int(round(req_epoch - rec_start_epoch)))
+        skip_start_sec = max(0, exact_sec - buf_sec)
+        clip_end_sec = exact_sec + buf_sec
+        if matched_video and matched_video.get("duration_sec", 0) > 1.0:
+            max_dur = int(matched_video["duration_sec"])
+            exact_sec = min(exact_sec, max_dur)
+            skip_start_sec = min(skip_start_sec, max_dur)
+            clip_end_sec = min(clip_end_sec, max_dur)
+        exact_tc = format_duration_hms(exact_sec)
+        skip_start_tc = format_duration_hms(skip_start_sec)
+        clip_end_tc = format_duration_hms(clip_end_sec)
+
+    # 4. Passende Makro-Screenshots der Schicht finden (Dienstbeginn + Abspeicherung/Situation/Uniform/Dienstende)
+    all_entries = store.list_entries()
+    matched_entries = []
+    if matched_shift and matched_shift.get("session_id"):
+        sid = matched_shift["session_id"]
+        matched_entries = [e for e in all_entries if e.get("session_id") == sid]
+
+    if not matched_entries:
+        # Zeitfenster-Fallback: alle Bodycam-Screenshots im Bereich [Start - 5 Min, Ziel + 4 Std]
+        win_start = (rec_start_epoch - 300) if rec_start_epoch else (req_epoch - 6 * 3600)
+        win_end = (shift_end + 600) if (shift_end and shift_end > req_epoch) else (req_epoch + 4 * 3600)
+        for e in all_entries:
+            try:
+                e_dt = datetime.datetime.fromisoformat(e.get("timestamp", ""))
+                e_ep = e_dt.timestamp()
+                if win_start <= e_ep <= win_end:
+                    matched_entries.append(e)
+            except Exception:
+                pass
+
+    # Chronologisch sortieren (Dienstbeginn zuerst -> Situation/Uniform -> Dienstende)
+    matched_entries.sort(key=lambda e: e.get("timestamp", ""))
+
+    # Intelligente Vorauswahl: Dienstbeginn + nächstliegende Abspeicherung (Situation nach req_dt oder Dienstende) + Uniformwechsel davor
+    preselected_ids = set()
+    dienstbeginn_entries = [e for e in matched_entries if e.get("action_key") == "dienstbeginn"]
+    if dienstbeginn_entries:
+        preselected_ids.add(dienstbeginn_entries[0]["id"])
+
+    # Nächste Abspeicherung nach oder nahe der angeforderten Uhrzeit
+    save_candidates = [e for e in matched_entries if e.get("action_key") in ("situation", "dienstende")]
+    after_saves = []
+    for e in save_candidates:
+        try:
+            e_ep = datetime.datetime.fromisoformat(e.get("timestamp", "")).timestamp()
+            if e_ep >= req_epoch - 180:
+                after_saves.append((abs(e_ep - req_epoch), e))
+        except Exception:
+            pass
+    if after_saves:
+        after_saves.sort(key=lambda x: x[0])
+        preselected_ids.add(after_saves[0][1]["id"])
+    elif save_candidates:
+        preselected_ids.add(save_candidates[-1]["id"])
+
+    # Uniformwechsel vor der Situation ebenfalls vorauswählen
+    for e in matched_entries:
+        if e.get("action_key") == "uniformwechsel":
+            try:
+                e_ep = datetime.datetime.fromisoformat(e.get("timestamp", "")).timestamp()
+                if e_ep <= req_epoch + 60:
+                    preselected_ids.add(e["id"])
+            except Exception:
+                pass
+
+    # Falls nur wenige Einträge, Dienstende zusätzlich vormerken wenn keine Situation vorhanden
+    if not preselected_ids and matched_entries:
+        for e in matched_entries[:4]:
+            preselected_ids.add(e["id"])
+
+    return {
+        "requested_dt": requested_dt,
+        "requested_display": requested_dt.strftime("%d.%m.%Y · %H:%M:%S"),
+        "buffer_minutes": int(buffer_minutes or 3),
+        "matched_shift": matched_shift,
+        "matched_video": matched_video,
+        "rec_start_epoch": rec_start_epoch,
+        "rec_start_display": rec_start_display,
+        "rec_source": rec_source,
+        "exact_sec": exact_sec,
+        "skip_start_sec": skip_start_sec,
+        "clip_end_sec": clip_end_sec,
+        "exact_tc": exact_tc,
+        "skip_start_tc": skip_start_tc,
+        "clip_end_tc": clip_end_tc,
+        "matched_entries": matched_entries,
+        "preselected_ids": preselected_ids,
+    }
+
+
+def find_video_player():
+    """Sucht nach VLC oder MPV für direktes Springen zum exakten Video-Zeitcode."""
+    vlc_candidates = [
+        shutil.which("vlc"),
+        r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+        r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+    ]
+    for p in vlc_candidates:
+        if p and os.path.isfile(p):
+            return "vlc", p
+
+    mpv = shutil.which("mpv")
+    if mpv and os.path.isfile(mpv):
+        return "mpv", mpv
+
+    return "default", ""
+
+
+def find_ffmpeg():
+    p = shutil.which("ffmpeg")
+    if p and os.path.isfile(p):
+        return p
+    winget = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links", "ffmpeg.exe")
+    if os.path.isfile(winget):
+        return winget
+    return ""
+
+
+def open_video_at_offset(video_path, start_sec=0):
+    """
+    Öffnet das Video direkt an start_sec (in VLC/MPV automatisch geskippt,
+    sonst im Windows Standard-Player). Gibt (player_kind, message) zurück.
+    """
+    if not video_path or not os.path.isfile(video_path):
+        return "error", "Video-Datei nicht gefunden."
+
+    sec = max(0, int(start_sec or 0))
+    kind, exe = find_video_player()
+    try:
+        if kind == "vlc":
+            subprocess.Popen([exe, f"--start-time={sec}", video_path])
+            return "vlc", f"In VLC ab {format_duration_hms(sec)} geöffnet!"
+        if kind == "mpv":
+            subprocess.Popen([exe, f"--start={sec}", video_path])
+            return "mpv", f"In MPV ab {format_duration_hms(sec)} geöffnet!"
+        os.startfile(video_path)
+        return "default", f"Im Standard-Player geöffnet – springe zu {format_duration_hms(sec)} (in Zwischenablage kopiert)."
+    except Exception as e:
+        return "error", str(e)
+
+
+def cut_video_clip_ffmpeg(video_path, start_sec, end_sec, base_dir, label_tag="Beweis"):
+    """
+    Schneidet verlustfrei (-c copy) den exakten ±3-Minuten-Clip aus der Dienst-Aufnahme aus.
+    """
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return False, "FFmpeg nicht gefunden (für verlustfreien Clip-Schnitt)."
+    if not video_path or not os.path.isfile(video_path):
+        return False, "Video-Datei nicht gefunden."
+
+    s_sec = max(0, int(start_sec or 0))
+    e_sec = max(s_sec + 10, int(end_sec or (s_sec + 360)))
+    duration = e_sec - s_sec
+
+    out_dir = os.path.join(base_dir, "bodycam_screenshots", "clips_export")
+    os.makedirs(out_dir, exist_ok=True)
+    safe_tag = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(label_tag)).strip("_") or "Beweis"
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    out_path = os.path.join(out_dir, f"Bodycam_{safe_tag}_{stamp}.mp4")
+
+    cmd = [
+        ffmpeg, "-y",
+        "-ss", str(s_sec),
+        "-i", video_path,
+        "-t", str(duration),
+        "-c", "copy",
+        "-avoid_negative_ts", "make_zero",
+        "-movflags", "+faststart",
+        out_path
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=0x08000000)
+        if res.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 10_000:
+            return True, out_path
+        err = (res.stderr or "").splitlines()[-3:]
+        return False, "FFmpeg Fehler: " + " | ".join(err)
+    except Exception as e:
+        return False, str(e)
+
+
+# =============================================================================
+# 4. DISCORD BODYCAM-ANFORDERUNGS-WATCHER & 1-KLICK MAKRO-UPLOADER
+# =============================================================================
+
+def extract_discord_channel_id(raw_str):
+    if not raw_str:
+        return ""
+    s = str(raw_str).strip()
+    nums = re.findall(r"\d{16,21}", s)
+    return nums[-1] if nums else s
+
+
+def build_proof_message_text(analysis, selected_entries):
+    """Erstellt einen sauberen Begleittext für die Bodycam-Anforderung in Discord."""
+    lines = [
+        "**Bodycam-Nachweis (Makros)**",
+        f"• Angeforderte Uhrzeit: `{analysis.get('requested_display', '')}`",
+    ]
+    if analysis.get("rec_start_epoch"):
+        lines.append(f"• Aufnahme-Start: `{analysis.get('rec_start_display', '')}`")
+        lines.append(
+            f"• Video-Zeitcode (±{analysis.get('buffer_minutes', 3)} Min.): "
+            f"`{analysis.get('skip_start_tc', '--:--:--')}` – `{analysis.get('clip_end_tc', '--:--:--')}` "
+            f"(Exakt: `{analysis.get('exact_tc', '--:--:--')}`)"
+        )
+    if selected_entries:
+        labels = [
+            f"{e.get('short_label', 'Makro')} ({e.get('display_time', '')})"
+            for e in selected_entries
+        ]
+        lines.append("• Angehängte Makros: " + " | ".join(labels))
+    return "\n".join(lines)
+
+
+def send_bodycam_proof_to_discord(token, target_channel_or_thread_id, message_text, file_paths):
+    """Lädt ausgewählte Makro-Screenshots (bis zu 10 Bilder) direkt in den Discord-Anforderungs-Thread hoch."""
+    if not token:
+        return False, "Kein Discord-Token gefunden."
+    cid = extract_discord_channel_id(target_channel_or_thread_id)
+    if not cid:
+        return False, "Keine gültige Discord Channel-/Thread-ID angegeben."
+
+    valid_files = [fp for fp in (file_paths or []) if fp and os.path.isfile(fp)][:10]
+    url = f"https://discord.com/api/v9/channels/{cid}/messages"
+    headers = {"Authorization": token}
+    opened = []
+    files_payload = {}
+    attachments = []
+    try:
+        for i, fp in enumerate(valid_files):
+            f = open(fp, "rb")
+            opened.append(f)
+            fname = os.path.basename(fp)
+            files_payload[f"files[{i}]"] = (fname, f, "image/png")
+            attachments.append({"id": i, "filename": fname})
+
+        payload = {"content": message_text}
+        if attachments:
+            payload["attachments"] = attachments
+
+        if files_payload:
+            res = requests.post(
+                url, headers=headers,
+                data={"payload_json": json.dumps(payload)},
+                files=files_payload, timeout=25
+            )
+        else:
+            res = requests.post(url, headers={**headers, "Content-Type": "application/json"}, json=payload, timeout=15)
+
+        if res.status_code in (200, 201):
+            return True, f"{len(valid_files)} Makro-Screenshot(s) erfolgreich gesendet!"
+        return False, f"Discord Fehler {res.status_code}: {res.text[:180]}"
+    except Exception as e:
+        return False, str(e)
+    finally:
+        for f in opened:
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
+class DiscordRequestStore:
+    """Speichert erkannte Discord Bodycam-Anforderungen persistent, damit nichts doppelt alarmiert."""
+
+    def __init__(self, base_dir):
+        self.path = os.path.join(base_dir, "bodycam_screenshots", "detected_requests.json")
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self._data = {"seen_ids": [], "requests": []}
+        self.load()
+
+    def load(self):
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                    if isinstance(d, dict):
+                        self._data["seen_ids"] = list(d.get("seen_ids", []))[-250:]
+                        self._data["requests"] = list(d.get("requests", []))[:40]
+            except Exception:
+                pass
+
+    def save(self):
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    def list_requests(self):
+        return list(self._data.get("requests", []))
+
+    def add_if_new(self, req_obj):
+        rid = str(req_obj.get("id", ""))
+        if not rid or rid in self._data["seen_ids"]:
+            return False
+        self._data["seen_ids"].append(rid)
+        self._data["seen_ids"] = self._data["seen_ids"][-250:]
+        self._data["requests"].insert(0, req_obj)
+        self._data["requests"] = self._data["requests"][:40]
+        self.save()
+        return True
+
+    def mark_handled(self, req_id, handled=True):
+        for r in self._data["requests"]:
+            if r.get("id") == req_id:
+                r["handled"] = bool(handled)
+                self.save()
+                return True
+        return False
+
+
+def poll_discord_bodycam_requests(token, my_user_id, channel_id_raw, badge="", extra_keywords=""):
+    """
+    Prüft einen Discord Text-Channel ODER Forum-Channel auf neue Bodycam-Anforderungen,
+    die dich betreffen (@Mention, Badge/Reisepassnummer oder Stichwort).
+    """
+    cid = extract_discord_channel_id(channel_id_raw)
+    if not token or not cid:
+        return []
+
+    headers = {"Authorization": token}
+    clean_badge = re.sub(r"[^0-9]", "", str(badge or ""))
+    kw_list = [k.strip().lower() for k in re.split(r"[,;\n]+", str(extra_keywords or "")) if k.strip()]
+
+    def _matches_me(text):
+        if not text:
+            return False
+        low = text.lower()
+        if my_user_id and f"<@{my_user_id}>" in text or (my_user_id and f"<@!{my_user_id}>" in text):
+            return True
+        if clean_badge and clean_badge in low:
+            return True
+        for kw in kw_list:
+            if kw and kw in low:
+                return True
+        return False
+
+    detected = []
+
+    # 1. Als normaler Text-Channel abfragen
+    try:
+        r = requests.get(f"https://discord.com/api/v9/channels/{cid}/messages?limit=25", headers=headers, timeout=8)
+        if r.status_code == 200:
+            msgs = r.json()
+            if isinstance(msgs, list):
+                for m in msgs:
+                    author = m.get("author", {})
+                    if my_user_id and str(author.get("id", "")) == str(my_user_id):
+                        continue
+                    content = m.get("content", "")
+                    # Embeds ebenfalls durchsuchen (viele LSPD-Bots nutzen Embeds für Bodycam-Anfragen!)
+                    embed_texts = []
+                    for emb in m.get("embeds", []):
+                        for fld in ("title", "description"):
+                            if emb.get(fld):
+                                embed_texts.append(str(emb[fld]))
+                        for ef in emb.get("fields", []):
+                            embed_texts.append(f"{ef.get('name', '')} {ef.get('value', '')}")
+                    full_text = "\n".join([content] + embed_texts).strip()
+                    if not _matches_me(full_text):
+                        continue
+
+                    ts_raw = m.get("timestamp", "")
+                    try:
+                        ref_dt = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+                    except Exception:
+                        ref_dt = datetime.datetime.now()
+
+                    parsed_dt, matched_time_str = parse_german_datetime_from_text(full_text, reference_dt=ref_dt)
+                    detected.append({
+                        "id": str(m.get("id")),
+                        "target_channel_id": cid,
+                        "author": author.get("username", "Unbekannt"),
+                        "title": (content or (embed_texts[0] if embed_texts else "Bodycam-Anforderung"))[:90],
+                        "full_text": full_text[:600],
+                        "received_at": ref_dt.strftime("%d.%m.%Y · %H:%M"),
+                        "requested_iso": parsed_dt.isoformat(timespec="seconds") if parsed_dt else "",
+                        "requested_display": parsed_dt.strftime("%d.%m.%Y · %H:%M") if parsed_dt else "Uhrzeit manuell prüfen",
+                        "matched_time_str": matched_time_str,
+                        "handled": False,
+                    })
+    except Exception:
+        pass
+
+    # 2. Falls Forum-Channel: aktive Threads durchsuchen
+    try:
+        r2 = requests.get(
+            f"https://discord.com/api/v9/channels/{cid}/threads/search?sort_by=last_message_time&sort_order=desc",
+            headers=headers, timeout=8
+        )
+        if r2.status_code == 200:
+            threads = r2.json().get("threads", [])
+            for th in threads[:20]:
+                tid = str(th.get("id", ""))
+                tname = th.get("name", "")
+                if not tid:
+                    continue
+                # Erste Nachricht des Threads abrufen, falls Titel passt oder allgemein die letzten 10 Threads
+                first_text = tname
+                ref_dt = datetime.datetime.now()
+                author_name = "Forum-Thread"
+                try:
+                    rm = requests.get(f"https://discord.com/api/v9/channels/{tid}/messages?limit=3", headers=headers, timeout=6)
+                    if rm.status_code == 200:
+                        tmsgs = rm.json()
+                        if tmsgs:
+                            starter = tmsgs[-1]
+                            author_name = starter.get("author", {}).get("username", "Forum")
+                            parts = [tname, starter.get("content", "")]
+                            for emb in starter.get("embeds", []):
+                                if emb.get("title"): parts.append(str(emb["title"]))
+                                if emb.get("description"): parts.append(str(emb["description"]))
+                                for ef in emb.get("fields", []):
+                                    parts.append(f"{ef.get('name', '')} {ef.get('value', '')}")
+                            first_text = "\n".join([p for p in parts if p]).strip()
+                            ts_raw = starter.get("timestamp", "")
+                            if ts_raw:
+                                ref_dt = datetime.datetime.fromisoformat(ts_raw.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+                except Exception:
+                    pass
+
+                if not _matches_me(first_text):
+                    continue
+
+                parsed_dt, matched_time_str = parse_german_datetime_from_text(first_text, reference_dt=ref_dt)
+                detected.append({
+                    "id": f"thread_{tid}",
+                    "target_channel_id": tid,
+                    "author": author_name,
+                    "title": tname[:90] or "Forum Bodycam-Anforderung",
+                    "full_text": first_text[:600],
+                    "received_at": ref_dt.strftime("%d.%m.%Y · %H:%M"),
+                    "requested_iso": parsed_dt.isoformat(timespec="seconds") if parsed_dt else "",
+                    "requested_display": parsed_dt.strftime("%d.%m.%Y · %H:%M") if parsed_dt else "Uhrzeit manuell prüfen",
+                    "matched_time_str": matched_time_str,
+                    "handled": False,
+                })
+    except Exception:
+        pass
+
+    return detected

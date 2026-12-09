@@ -29,9 +29,13 @@ from bodycam_manager import (
     get_default_bodycam_config, merge_bodycam_config, format_hotkey_display,
     normalize_hotkey_str
 )
-from bodycam_ui import BodycamToastHUD, BodycamRecHUD, HotkeyRecorderButton
+from bodycam_ui import BodycamToastHUD, BodycamRecHUD, HotkeyRecorderButton, BodycamRequestDialog
+from bodycam_requests import (
+    RECORDER_PRESETS, DiscordRequestStore, poll_discord_bodycam_requests,
+    extract_discord_channel_id, analyze_bodycam_request
+)
 
-CURRENT_VERSION = "1.5.4"
+CURRENT_VERSION = "1.5.5"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1058,6 +1062,7 @@ class OverlaySignal(QObject):
     bodycam_gallery_updated = Signal()
     bodycam_status_changed = Signal()
     bodycam_log_marker = Signal(str)
+    bodycam_request_detected = Signal(dict)
     bodycam_qt_capture = Signal(str, object)
 
 overlay_signal = OverlaySignal()
@@ -2045,6 +2050,76 @@ class SetupDialog(QDialog):
         cbc_rec_lay.addWidget(rec_hint)
         l_bc.addWidget(cbc_rec)
 
+        # Card 1c: Aufnahmeprogramm-Check & Bodycam-Anforderungen (Discord + Video-Skip ±3 Min.)
+        cbc_req, cbc_req_lay = self._create_card(
+            "Aufnahmeprogramm-Check & Bodycam-Anforderungen",
+            "Prüft ob Medal/OBS läuft, findet Video + Zeitcode (±3 Min.) & sendet Makro-Screenshots"
+        )
+        pr_row = QHBoxLayout()
+        pr_row.setSpacing(8)
+        pr_row.addWidget(QLabel("Programm:"))
+        self.bc_recorder_preset = QComboBox()
+        self.bc_recorder_preset.addItems(list(RECORDER_PRESETS.keys()))
+        cur_preset = bcfg.get("recorder_preset", "Medal (Full-Session)")
+        if cur_preset in RECORDER_PRESETS:
+            self.bc_recorder_preset.setCurrentText(cur_preset)
+        pr_row.addWidget(self.bc_recorder_preset, 1)
+
+        pr_row.addWidget(QLabel("Prozess(e):"))
+        self.bc_recorder_proc = QLineEdit(str(bcfg.get("recorder_process", "Medal.exe, MedalEncoder.exe")))
+        self.bc_recorder_proc.setPlaceholderText("z. B. Medal.exe, obs64.exe")
+        pr_row.addWidget(self.bc_recorder_proc, 1)
+        cbc_req_lay.addLayout(pr_row)
+
+        def _on_preset_changed(name):
+            if name in RECORDER_PRESETS and name != "Benutzerdefiniert":
+                self.bc_recorder_proc.setText(RECORDER_PRESETS[name]["processes"])
+
+        self.bc_recorder_preset.currentTextChanged.connect(_on_preset_changed)
+
+        self.cb_bc_check_proc = QCheckBox("Bei Dienstbeginn (ALT+1) automatisch prüfen, ob Aufnahmeprogramm läuft")
+        self.cb_bc_check_proc.setChecked(bool(bcfg.get("check_recorder_running", True)))
+        cbc_req_lay.addWidget(self.cb_bc_check_proc)
+
+        vdir_row = QHBoxLayout()
+        vdir_row.setSpacing(8)
+        vdir_row.addWidget(QLabel("Video-Ordner:"))
+        self.bc_video_dir = QLineEdit(str(bcfg.get("video_dir", "")))
+        self.bc_video_dir.setPlaceholderText("Ordner deiner Dienst-Aufnahmen (z. B. Videos\\Medal\\Clips)")
+        vdir_row.addWidget(self.bc_video_dir, 1)
+        btn_vdir = QPushButton("Ordner...")
+        btn_vdir.clicked.connect(lambda: self._choose_bc_video_dir())
+        vdir_row.addWidget(btn_vdir)
+        cbc_req_lay.addLayout(vdir_row)
+
+        req_ch_row = QHBoxLayout()
+        req_ch_row.setSpacing(8)
+        req_ch_row.addWidget(QLabel("Anforderungs-Channel:"))
+        self.bc_req_channel = QLineEdit(str(bcfg.get("request_channel_id", "")))
+        self.bc_req_channel.setPlaceholderText("Discord Channel-/Forum-Link oder ID (optional für Auto-Erkennung)")
+        req_ch_row.addWidget(self.bc_req_channel, 1)
+        cbc_req_lay.addLayout(req_ch_row)
+
+        req_kw_row = QHBoxLayout()
+        req_kw_row.setSpacing(8)
+        req_kw_row.addWidget(QLabel("Stichwörter:"))
+        self.bc_req_keywords = QLineEdit(str(bcfg.get("request_keywords", "")))
+        self.bc_req_keywords.setPlaceholderText("z. B. Ingame-Name (Badge & @Mention werden automatisch erkannt)")
+        req_kw_row.addWidget(self.bc_req_keywords, 1)
+
+        req_kw_row.addWidget(QLabel("Puffer (±Min):"))
+        self.bc_req_buffer = QLineEdit(str(bcfg.get("request_buffer_minutes", 3)))
+        self.bc_req_buffer.setFixedWidth(48)
+        self.bc_req_buffer.setAlignment(Qt.AlignCenter)
+        req_kw_row.addWidget(self.bc_req_buffer)
+        cbc_req_lay.addLayout(req_kw_row)
+
+        self.cb_bc_req_watch = QCheckBox("Discord Anforderungs-Channel automatisch im Hintergrund überwachen")
+        self.cb_bc_req_watch.setChecked(bool(bcfg.get("request_watch_enabled", True)))
+        cbc_req_lay.addWidget(self.cb_bc_req_watch)
+
+        l_bc.addWidget(cbc_req)
+
         # Card 2: Frei belegbare Hotkeys
         cbc2, cbc2_lay = self._create_card("Bodycam-Hotkeys", "Klicken & gewünschte Taste drücken (Backspace = Leeren)")
         hk_hint = QLabel("Tipp: Du kannst „Nach einer Situation“ auch direkt auf deine Medal-/Clip-Taste legen – Clip, Chat-Makros & Galerie-Screenshot laufen dann gleichzeitig!")
@@ -2244,6 +2319,12 @@ class SetupDialog(QDialog):
         if chosen:
             self.dir_input.setText(chosen)
 
+    def _choose_bc_video_dir(self):
+        curr = self.bc_video_dir.text() if hasattr(self, 'bc_video_dir') else ""
+        chosen = QFileDialog.getExistingDirectory(self, "Bodycam Video-Aufnahme-Ordner auswählen", curr or os.path.expanduser("~"))
+        if chosen and hasattr(self, 'bc_video_dir'):
+            self.bc_video_dir.setText(chosen)
+
     def pick_bg_color(self):
         col = QColorDialog.getColor(QColor(self.custom_bg), self, "Hintergrundfarbe wählen")
         if col.isValid():
@@ -2345,6 +2426,14 @@ class SetupDialog(QDialog):
                 "remind_if_inactive": self.cb_bc_remind.isChecked() if hasattr(self, 'cb_bc_remind') else True,
                 "record_hotkey": self.bc_record_hotkey_btn.hotkey() if hasattr(self, 'bc_record_hotkey_btn') else "",
                 "auto_toggle_recording": self.cb_bc_auto_rec.isChecked() if hasattr(self, 'cb_bc_auto_rec') else True,
+                "recorder_preset": self.bc_recorder_preset.currentText() if hasattr(self, 'bc_recorder_preset') else "Medal (Full-Session)",
+                "recorder_process": self.bc_recorder_proc.text().strip() if hasattr(self, 'bc_recorder_proc') else "Medal.exe, MedalEncoder.exe",
+                "check_recorder_running": self.cb_bc_check_proc.isChecked() if hasattr(self, 'cb_bc_check_proc') else True,
+                "video_dir": self.bc_video_dir.text().strip() if hasattr(self, 'bc_video_dir') else "",
+                "request_channel_id": extract_discord_channel_id(self.bc_req_channel.text().strip()) if hasattr(self, 'bc_req_channel') else "",
+                "request_keywords": self.bc_req_keywords.text().strip() if hasattr(self, 'bc_req_keywords') else "",
+                "request_watch_enabled": self.cb_bc_req_watch.isChecked() if hasattr(self, 'cb_bc_req_watch') else True,
+                "request_buffer_minutes": _safe_int(self.bc_req_buffer.text() if hasattr(self, 'bc_req_buffer') else 3, 3, 1, 30),
                 "hotkeys": bc_hotkeys,
                 "macros": bc_macros,
             }
@@ -3248,6 +3337,7 @@ def main():
     overlay_signal.update_stats.connect(overlay.update_stats_ui)
 
     bodycam_controller = BodycamController(BASE_DIR, lambda: CONFIG, logger=log, beep_fn=play_beep)
+    bodycam_request_store = DiscordRequestStore(BASE_DIR)
     bodycam_toast = BodycamToastHUD()
     bodycam_rec_hud = BodycamRecHUD(bodycam_controller)
 
@@ -3256,6 +3346,87 @@ def main():
         bodycam_controller=bodycam_controller
     )
     overlay.calc_overlay = calc_overlay
+
+    def _update_pending_req_badge():
+        try:
+            unhandled = [r for r in bodycam_request_store.list_requests() if not r.get("handled")]
+            calc_overlay.set_pending_bodycam_requests(len(unhandled))
+        except Exception:
+            pass
+
+    _update_pending_req_badge()
+
+    def poll_bodycam_requests_once(notify_new=True):
+        bcfg = bodycam_controller.get_bodycam_cfg()
+        ch_id = bcfg.get("request_channel_id", "").strip()
+        if not ch_id:
+            return []
+        tok = get_discord_token()
+        if not tok:
+            return []
+        me = get_my_discord_user(tok)
+        my_id = me.get("id") if me else None
+        found = poll_discord_bodycam_requests(
+            token=tok,
+            my_user_id=my_id,
+            channel_id_raw=ch_id,
+            badge=CONFIG.get("user_badge", ""),
+            extra_keywords=bcfg.get("request_keywords", "")
+        )
+        newly_added = []
+        for req in found:
+            if bodycam_request_store.add_if_new(req):
+                newly_added.append(req)
+                if notify_new:
+                    overlay_signal.bodycam_request_detected.emit(req)
+        return newly_added
+
+    def handle_bodycam_request_detected(req):
+        try:
+            _update_pending_req_badge()
+            tc_hint = ""
+            if req.get("requested_iso"):
+                try:
+                    rdt = datetime.datetime.fromisoformat(req["requested_iso"])
+                    bcfg = bodycam_controller.get_bodycam_cfg()
+                    an = analyze_bodycam_request(
+                        rdt, bodycam_controller.store,
+                        video_dir=bcfg.get("video_dir", ""),
+                        buffer_minutes=int(bcfg.get("request_buffer_minutes", 3))
+                    )
+                    if an.get("rec_start_epoch"):
+                        tc_hint = f" · Video {an['skip_start_tc']}–{an['clip_end_tc']}"
+                except Exception:
+                    pass
+            play_beep(1100, 90)
+            play_beep(1450, 120)
+            bodycam_toast.show_toast(
+                "Neue Bodycam-Anforderung erkannt!",
+                f"{req.get('requested_display', '?')}{tc_hint} · Im Tab Bodycam prüfen",
+                accent_color="#f7bd2e",
+                duration_ms=6500
+            )
+            log(f"[Bodycam Request] Neue Anforderung erkannt: {req.get('title')} ({req.get('requested_display')}){tc_hint}")
+        except Exception as e:
+            log(f"[Bodycam Request Notify Error] {e}")
+
+    overlay_signal.bodycam_request_detected.connect(handle_bodycam_request_detected)
+
+    def open_bodycam_request_dialog(initial_req=None):
+        dlg = BodycamRequestDialog(
+            controller=bodycam_controller,
+            request_store=bodycam_request_store,
+            token_getter=get_discord_token,
+            user_getter=get_my_discord_user,
+            poll_fn=lambda: poll_bodycam_requests_once(notify_new=False),
+            theme_data=calc_overlay.theme_data,
+            initial_request=initial_req,
+            parent=None
+        )
+        dlg.exec()
+        _update_pending_req_badge()
+
+    calc_overlay.openBodycamRequestsRequested.connect(lambda: open_bodycam_request_dialog(None))
 
     def handle_bodycam_toast(title, subtitle, color):
         try:
@@ -3534,6 +3705,10 @@ def main():
         bc_submenu.addAction(a)
         bc_tray_actions[ak] = a
     bc_submenu.addSeparator()
+    act_bc_req = QAction("Bodycam-Anforderung prüfen (±3 Min.)", bc_submenu)
+    act_bc_req.triggered.connect(lambda: open_bodycam_request_dialog(None))
+    bc_submenu.addAction(act_bc_req)
+
     act_bc_timeline = QAction("Schicht-Timeline kopieren (Video-Zeitstempel)", bc_submenu)
     act_bc_timeline.triggered.connect(lambda: (
         QApplication.clipboard().setText(bodycam_controller.store.export_shift_timeline_text()),
@@ -3668,6 +3843,20 @@ def main():
 
     midnight_thread = threading.Thread(target=midnight_summary_scheduler, daemon=True)
     midnight_thread.start()
+
+    def bodycam_request_watcher_loop():
+        time.sleep(10)
+        while True:
+            try:
+                bcfg = bodycam_controller.get_bodycam_cfg()
+                if bcfg.get("request_watch_enabled", True) and bcfg.get("request_channel_id", "").strip():
+                    poll_bodycam_requests_once(notify_new=True)
+            except Exception as e:
+                log(f"[Bodycam Request Watcher Error] {e}")
+            time.sleep(50)
+
+    bc_req_thread = threading.Thread(target=bodycam_request_watcher_loop, daemon=True)
+    bc_req_thread.start()
 
     start_keyboard_listener()
 
