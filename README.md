@@ -1,12 +1,26 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.7)
+# 👮‍♂️ LSPD Log Assistent (v1.5.8)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.7)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.8)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
 Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD mit echter GTA/Medal/OBS-Aufnahme-Erkennung, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.8
+
+* **Sofortige Aufnahme-Erkennung im Live-Mini-HUD (auch vor `ALT + 1`!):**
+  * Das Mini-HUD prüft den echten Medal-/OBS-Status jetzt immer alle **2 Sekunden** — auch wenn `ALT + 1` noch nicht gedrückt wurde!
+  * Sobald Medal (*Screen Recording*, *GTA V*, *RAGEMP*, *FiveM*) oder OBS aktiv aufnimmt, zeigt das Mini-HUD sofort grün **`● MEDAL REC · Makros: ALT+1`** statt fälschlich `BODYCAM AUS`.
+* **Kein Fehlalarm mehr bei GrandRP / RAGEMP / FiveM:**
+  * Sobald `GTA5.exe` / `ragemp_v.exe` / `FiveM.exe` läuft und Medal aktiv im `capturing`-Modus ist, wird die Aufnahme zuverlässig als aktiv erkannt (auch bei abweichenden Fensternamen im Medal-RPC).
+* **Auto-Sync beim Loggen (keine nervige Falsch-Warnung):**
+  * Nimmst du bereits aktiv auf und loggst im Discord-Log-HUD, synchronisiert die App die Schicht-Timeline automatisch im Hintergrund mit, statt fälschlich *„Bodycam noch INAKTIV“* zu melden.
+* **AltGr-Fix für deutsche Tastaturen:**
+  * Sowohl **Links-Alt** als auch **Rechts-Alt (`AltGr`)** funktionieren jetzt zuverlässig für `ALT + 1` bis `ALT + 4`.
 
 ---
 

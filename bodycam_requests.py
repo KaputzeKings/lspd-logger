@@ -155,8 +155,24 @@ def _is_file_exclusively_locked(filepath):
 
 GTA_CAPTURE_KEYWORDS = (
     "grand theft auto", "gta", "fivem", "ragemp", "rage multiplayer", "rage mp",
-    "grandrp", "grand rp", "alt:v", "altv", "screen", "desktop", "monitor", "display"
+    "grandrp", "grand rp", "alt:v", "altv", "screen", "desktop", "monitor", "display",
+    "fullscreen", "vollbild", "rockstar", "los santos", "gtav"
 )
+
+GTA_PROCESS_NAMES = (
+    "gta5.exe", "gtav.exe", "playgtav.exe", "ragemp_v.exe", "ragemp.exe",
+    "fivem.exe", "fivem_gtaprocess.exe", "fivem_b", "altv.exe"
+)
+
+
+def is_gta_game_running():
+    """Prüft blitzschnell, ob GTA V / GrandRP (RAGEMP) / FiveM gerade läuft."""
+    running = list_running_process_names()
+    for p in running:
+        for kw in GTA_PROCESS_NAMES:
+            if p == kw or p.startswith(kw):
+                return True
+    return False
 
 
 def _get_medal_rpc_captured_app():
@@ -234,15 +250,10 @@ def _check_medal_recording_state(video_dir=""):
 
     # Wenn Medal capturing meldet (oder RPC aktiv ist): prüfen WELCHES Fenster aufgenommen wird!
     if last_state == "capturing" or (has_rpc and rpc_active):
-        if has_rpc and rpc_active and rpc_app:
-            low_app = rpc_app.lower()
-            is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
-            if not is_gta_or_screen:
-                return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
-            return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
+        gta_running = is_gta_game_running()
 
-        # Kein RPC-Eintrag vorhanden (z. B. Discord RPC in Medal deaktiviert):
-        # Prüfen ob RecordingBuffer frisch geschrieben wurde (<= 150s)
+        # Prüfen ob RecordingBuffer wirklich aktiv schreibt (neueste vbuf-Datei <= 180 Sek.)
+        buf_fresh = False
         medal_roots = []
         if video_dir:
             medal_roots.append(os.path.dirname(video_dir))
@@ -259,12 +270,25 @@ def _check_medal_recording_state(video_dir=""):
                             mt = os.path.getmtime(os.path.join(buf_dir, fn))
                             if mt > latest_m:
                                 latest_m = mt
-                    if latest_m > 0 and (now - latest_m) <= 150:
-                        return "recording", "Medal nimmt aktiv auf (capturing)", ""
+                    if latest_m > 0 and (now - latest_m) <= 180:
+                        buf_fresh = True
+                        break
                 except Exception:
                     pass
-        if last_state == "capturing":
-            return "recording", "Medal nimmt aktiv auf (capturing)", ""
+
+        if has_rpc and rpc_active and rpc_app:
+            low_app = rpc_app.lower()
+            is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
+            if is_gta_or_screen:
+                return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
+            # Falls GTA/RAGEMP/FiveM gerade aktiv läuft und Medal capturing + RecordingBuffer aktiv ist,
+            # NICHT fälschlich ablehnen (manche Server/Launcher melden im RPC einen eigenen Fensternamen!)
+            if gta_running and (last_state == "capturing" or buf_fresh):
+                return "recording", f"Medal nimmt aktiv auf ({rpc_app} / GTA aktiv)", rpc_app
+            return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
+
+        if buf_fresh or last_state == "capturing":
+            return "recording", "Medal nimmt aktiv auf (capturing)", "Screen/Game"
 
     return "idle", "Medal offen, nimmt aktuell NICHT auf", ""
 

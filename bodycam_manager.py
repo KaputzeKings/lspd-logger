@@ -371,13 +371,20 @@ class HotkeyTracker:
     def _sync_win32_modifiers(self):
         try:
             u32 = ctypes.windll.user32
-            checks = {
-                "ctrl": (0x11, 0xA2, 0xA3),
-                "alt": (0x12, 0xA4, 0xA5),
-                "shift": (0x10, 0xA0, 0xA1),
-            }
-            for mod_name, vks in checks.items():
-                pressed = any((u32.GetAsyncKeyState(v) & 0x8000) != 0 for v in vks)
+            lctrl = (u32.GetAsyncKeyState(0xA2) & 0x8000) != 0
+            rctrl = (u32.GetAsyncKeyState(0xA3) & 0x8000) != 0
+            lalt = (u32.GetAsyncKeyState(0xA4) & 0x8000) != 0
+            ralt = (u32.GetAsyncKeyState(0xA5) & 0x8000) != 0
+            shift = ((u32.GetAsyncKeyState(0x10) & 0x8000) != 0
+                     or (u32.GetAsyncKeyState(0xA0) & 0x8000) != 0
+                     or (u32.GetAsyncKeyState(0xA1) & 0x8000) != 0)
+
+            # Auf deutschen Tastaturen sendet AltGr (RAlt) gleichzeitig LCtrl+RAlt -> als reines 'alt' behandeln!
+            is_altgr = ralt and lctrl and not rctrl
+            ctrl = (lctrl or rctrl) and not is_altgr
+            alt = lalt or ralt
+
+            for mod_name, pressed in (("ctrl", ctrl), ("alt", alt), ("shift", shift)):
                 if pressed:
                     self.active_mods.add(mod_name)
                 else:

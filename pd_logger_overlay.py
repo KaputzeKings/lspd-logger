@@ -32,10 +32,10 @@ from bodycam_manager import (
 from bodycam_ui import BodycamToastHUD, BodycamRecHUD, HotkeyRecorderButton, BodycamRequestDialog
 from bodycam_requests import (
     RECORDER_PRESETS, DiscordRequestStore, poll_discord_bodycam_requests,
-    extract_discord_channel_id, analyze_bodycam_request
+    extract_discord_channel_id, analyze_bodycam_request, detect_active_recording_status
 )
 
-CURRENT_VERSION = "1.5.7"
+CURRENT_VERSION = "1.5.8"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -3455,17 +3455,34 @@ def main():
                 mk = bodycam_controller.store.add_timeline_marker(label_text, kind="log")
                 if mk:
                     log(f"[Bodycam Timeline] Marker gesetzt: {mk['video_timestamp']} -> {label_text}")
-                    bodycam_rec_hud.refresh_state()
+                    bodycam_rec_hud.refresh_state(force_probe=True)
                     calc_overlay.refresh_bodycam_gallery()
-            elif bcfg.get("remind_if_inactive", True):
+                return
+
+            # Schicht war noch nicht per ALT+1 gestartet -> prüfen ob Medal/OBS bereits aktiv aufnimmt!
+            rec_info = detect_active_recording_status(
+                bcfg.get("recorder_process", ""),
+                bcfg.get("recorder_preset", ""),
+                video_dir=bcfg.get("video_dir", "")
+            )
+            if rec_info.get("state") == "recording":
+                # Aufnahme läuft bereits -> Schicht-Tracking automatisch mitlaufen lassen (kein nerviger Fehlalarm!)
+                bodycam_controller.store.start_shift_session()
+                bodycam_controller.store.add_timeline_marker(label_text, kind="log")
+                bodycam_rec_hud.refresh_state(force_probe=True)
+                calc_overlay.refresh_bodycam_gallery()
+                log(f"[Bodycam Auto-Sync] Aktive Aufnahme erkannt ({rec_info.get('detail')}) -> Schicht automatisch synchronisiert.")
+                return
+
+            if bcfg.get("remind_if_inactive", True):
                 now_t = time.time()
                 if now_t - _last_inactive_warn["t"] > 180.0:
                     _last_inactive_warn["t"] = now_t
                     hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
                     bodycam_rec_hud.flash_inactive_warning(7.0)
                     bodycam_toast.show_toast(
-                        "Bodycam noch INAKTIV!",
-                        f"Du hast gerade geloggt – drücke {hk_start} zum Aktivieren der Bodycam.",
+                        "Bodycam & Aufnahme noch AUS!",
+                        f"Du hast gerade geloggt – starte Aufnahme & Makros mit {hk_start}.",
                         accent_color="#f7bd2e",
                         duration_ms=4500
                     )

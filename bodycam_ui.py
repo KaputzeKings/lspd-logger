@@ -311,7 +311,25 @@ class BodycamRecHUD(QWidget):
                 self.hide()
             return
 
-        if mode == "active_only" and not active and not warning:
+        # IMMER alle 2 Sekunden (oder sofort bei force_probe) echten Aufnahmestatus prüfen –
+        # auch bevor ALT+1 gedrückt wurde, damit das HUD sofort erkennt, wenn Medal/OBS aufnimmt!
+        if bcfg.get("check_recorder_running", True) and (force_probe or (_t.time() - self._last_rec_probe_t >= 2.0)):
+            self._last_rec_probe_t = _t.time()
+            try:
+                self._last_rec_probe_info = detect_active_recording_status(
+                    bcfg.get("recorder_process", ""),
+                    bcfg.get("recorder_preset", ""),
+                    video_dir=bcfg.get("video_dir", "")
+                )
+            except Exception:
+                self._last_rec_probe_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
+
+        p_state = self._last_rec_probe_info.get("state", "unknown")
+        p_prog = self._last_rec_probe_info.get("program_label", "Aufnahme")
+        p_app = self._last_rec_probe_info.get("captured_app", "")
+        is_ext_recording = (p_state == "recording")
+
+        if mode == "active_only" and not active and not is_ext_recording and not warning:
             if self.isVisible():
                 self.hide()
             return
@@ -319,21 +337,6 @@ class BodycamRecHUD(QWidget):
         self._blink_on = not self._blink_on
 
         if active:
-            # Alle 2 Sekunden (oder sofort bei force_probe) echten Aufnahmestatus prüfen
-            if bcfg.get("check_recorder_running", True) and (force_probe or (_t.time() - self._last_rec_probe_t >= 2.0)):
-                self._last_rec_probe_t = _t.time()
-                try:
-                    self._last_rec_probe_info = detect_active_recording_status(
-                        bcfg.get("recorder_process", ""),
-                        bcfg.get("recorder_preset", ""),
-                        video_dir=bcfg.get("video_dir", "")
-                    )
-                except Exception:
-                    self._last_rec_probe_info = {"state": "recording", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
-
-            p_state = self._last_rec_probe_info.get("state", "recording")
-            p_prog = self._last_rec_probe_info.get("program_label", "Aufnahme")
-            p_app = self._last_rec_probe_info.get("captured_app", "")
             rec_broken = bcfg.get("check_recorder_running", True) and p_state in ("idle", "stopped", "wrong_app")
 
             if rec_broken:
@@ -392,6 +395,24 @@ class BodycamRecHUD(QWidget):
                     self.extra_lbl.setVisible(True)
                 else:
                     self.extra_lbl.setVisible(False)
+        elif is_ext_recording and not warning:
+            # Aufnahme (Medal/OBS) läuft bereits live! Direkt grün anzeigen + dezenter Hinweis für Makros
+            hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+            dot_col = "#4bd4a3" if self._blink_on else "#166534"
+            self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
+            self.pill.setStyleSheet("""
+                QFrame#recPill {
+                    background-color: rgba(12, 16, 15, 224);
+                    border: 1px solid rgba(75, 212, 163, 0.52);
+                    border-radius: 10px;
+                }
+            """)
+            self.main_lbl.setText(f"{p_prog.upper()} REC")
+            self.main_lbl.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 800; letter-spacing: 0.4px; background: transparent; border: none;")
+            self.timer_lbl.setText(f"· Makros: {hk_start}")
+            self.timer_lbl.setStyleSheet("color: #a1a1aa; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+            self.timer_lbl.setVisible(True)
+            self.extra_lbl.setVisible(False)
         elif warning:
             dot_col = "#f7bd2e" if self._blink_on else "#854d0e"
             hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
@@ -403,9 +424,13 @@ class BodycamRecHUD(QWidget):
                     border-radius: 10px;
                 }
             """)
-            self.main_lbl.setText("BODYCAM AUS!")
+            if is_ext_recording:
+                self.main_lbl.setText(f"{p_prog.upper()} REC · MAKROS?")
+                self.timer_lbl.setText(f"Dienstbeginn: {hk_start}")
+            else:
+                self.main_lbl.setText("BODYCAM AUS!")
+                self.timer_lbl.setText(f"Start: {hk_start}")
             self.main_lbl.setStyleSheet("color: #f7bd2e; font-size: 11px; font-weight: 800; background: transparent; border: none;")
-            self.timer_lbl.setText(f"Start: {hk_start}")
             self.timer_lbl.setStyleSheet("color: #fef08a; font-size: 10px; font-weight: 700; background: transparent; border: none;")
             self.timer_lbl.setVisible(True)
             self.extra_lbl.setVisible(False)
@@ -419,9 +444,13 @@ class BodycamRecHUD(QWidget):
                     border-radius: 10px;
                 }
             """)
-            self.main_lbl.setText("BODYCAM AUS")
+            if p_state == "wrong_app" and p_app:
+                self.main_lbl.setText(f"{p_prog.upper()}: {p_app[:14]}")
+                self.timer_lbl.setText(f"· {hk_start}")
+            else:
+                self.main_lbl.setText("BODYCAM AUS")
+                self.timer_lbl.setText(f"· {hk_start}")
             self.main_lbl.setStyleSheet("color: #71717a; font-size: 10px; font-weight: 700; background: transparent; border: none;")
-            self.timer_lbl.setText(f"· {hk_start}")
             self.timer_lbl.setStyleSheet("color: #52525b; font-size: 10px; font-weight: 600; background: transparent; border: none;")
             self.timer_lbl.setVisible(True)
             self.extra_lbl.setVisible(False)
@@ -1552,21 +1581,42 @@ class BodycamTabWidget(QWidget):
             self.status_sub.setText(f"Dienst-Aufnahme läuft seit {ts}{extra}" if ts else "Aufnahme läuft")
         else:
             _, ts = self.store.get_bodycam_status()
-            self.status_pill.setText("● BODYCAM INAKTIV")
-            self.status_pill.setStyleSheet("""
-                background-color: rgba(113, 113, 122, 0.14);
-                color: #a1a1aa;
-                border: 1px solid #2e2e38;
-                border-radius: 7px;
-                padding: 4px 10px;
-                font-size: 11px;
-                font-weight: 700;
-            """)
-            dur = st.get("elapsed_str", "")
-            if ts and dur and dur != "00:00:00":
-                self.status_sub.setText(f"Letzte Schicht beendet: {ts} (Dauer: {dur})")
+            bcfg_tmp = self.controller.get_bodycam_cfg()
+            rec_tmp = detect_active_recording_status(
+                bcfg_tmp.get("recorder_process", ""),
+                bcfg_tmp.get("recorder_preset", ""),
+                video_dir=bcfg_tmp.get("video_dir", "")
+            ) if bcfg_tmp.get("check_recorder_running", True) else {"state": "disabled"}
+
+            if rec_tmp.get("state") == "recording":
+                self.status_pill.setText("● AUFNAHME LÄUFT")
+                self.status_pill.setStyleSheet("""
+                    background-color: rgba(75, 212, 163, 0.14);
+                    color: #4bd4a3;
+                    border: 1px solid rgba(75, 212, 163, 0.45);
+                    border-radius: 7px;
+                    padding: 4px 10px;
+                    font-size: 11px;
+                    font-weight: 800;
+                """)
+                hk_s = format_hotkey_display(bcfg_tmp.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+                self.status_sub.setText(f"{rec_tmp.get('detail', 'Aufnahme aktiv')} · Dienstbeginn-Makros: {hk_s}")
             else:
-                self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
+                self.status_pill.setText("● BODYCAM INAKTIV")
+                self.status_pill.setStyleSheet("""
+                    background-color: rgba(113, 113, 122, 0.14);
+                    color: #a1a1aa;
+                    border: 1px solid #2e2e38;
+                    border-radius: 7px;
+                    padding: 4px 10px;
+                    font-size: 11px;
+                    font-weight: 700;
+                """)
+                dur = st.get("elapsed_str", "")
+                if ts and dur and dur != "00:00:00":
+                    self.status_sub.setText(f"Letzte Schicht beendet: {ts} (Dauer: {dur})")
+                else:
+                    self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
 
         # Echter 3-Stufen-Aufnahmestatus prüfen (Medal capturing / OBS Recording Start / aktive Datei)
         bcfg = self.controller.get_bodycam_cfg()
