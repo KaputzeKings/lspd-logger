@@ -202,7 +202,7 @@ class BodycamRecHUD(QWidget):
         self._blink_on = True
         self._warn_until = 0.0
         self._last_rec_probe_t = 0.0
-        self._last_rec_probe_state = "recording"
+        self._last_rec_probe_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -297,7 +297,7 @@ class BodycamRecHUD(QWidget):
         except Exception:
             pass
 
-    def refresh_state(self):
+    def refresh_state(self, force_probe=False):
         import time as _t
         bcfg = self.controller.get_bodycam_cfg()
         mode = bcfg.get("rec_hud_mode", "always")
@@ -319,36 +319,48 @@ class BodycamRecHUD(QWidget):
         self._blink_on = not self._blink_on
 
         if active:
-            # Alle 10 Sekunden echten Aufnahmestatus prüfen (warnt live falls Medal/OBS stoppt!)
-            if bcfg.get("check_recorder_running", True) and (_t.time() - self._last_rec_probe_t >= 10.0):
+            # Alle 2 Sekunden (oder sofort bei force_probe) echten Aufnahmestatus prüfen
+            if bcfg.get("check_recorder_running", True) and (force_probe or (_t.time() - self._last_rec_probe_t >= 2.0)):
                 self._last_rec_probe_t = _t.time()
                 try:
-                    info = detect_active_recording_status(
+                    self._last_rec_probe_info = detect_active_recording_status(
                         bcfg.get("recorder_process", ""),
                         bcfg.get("recorder_preset", ""),
                         video_dir=bcfg.get("video_dir", "")
                     )
-                    self._last_rec_probe_state = info.get("state", "recording")
                 except Exception:
-                    self._last_rec_probe_state = "recording"
+                    self._last_rec_probe_info = {"state": "recording", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
 
-            rec_broken = bcfg.get("check_recorder_running", True) and self._last_rec_probe_state in ("idle", "stopped")
+            p_state = self._last_rec_probe_info.get("state", "recording")
+            p_prog = self._last_rec_probe_info.get("program_label", "Aufnahme")
+            p_app = self._last_rec_probe_info.get("captured_app", "")
+            rec_broken = bcfg.get("check_recorder_running", True) and p_state in ("idle", "stopped", "wrong_app")
+
             if rec_broken:
                 dot_col = "#f7bd2e" if self._blink_on else "#854d0e"
                 self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
                 self.pill.setStyleSheet("""
                     QFrame#recPill {
-                        background-color: rgba(24, 18, 8, 232);
+                        background-color: rgba(24, 18, 8, 236);
                         border: 1px solid #f7bd2e;
                         border-radius: 10px;
                     }
                 """)
-                self.main_lbl.setText("REC STOP!")
+                if p_state == "wrong_app" and p_app:
+                    short_app = p_app[:18] + ("…" if len(p_app) > 18 else "")
+                    self.main_lbl.setText("NICHT GTA!")
+                    self.extra_lbl.setText(f"· {p_prog}: {short_app}")
+                elif p_state == "stopped":
+                    self.main_lbl.setText(f"{p_prog.upper()} AUS!")
+                    self.extra_lbl.setText("· Nimmt nicht auf")
+                else:
+                    self.main_lbl.setText("KEINE AUFNAHME!")
+                    self.extra_lbl.setText(f"· {p_prog} pausiert")
+
                 self.main_lbl.setStyleSheet("color: #f7bd2e; font-size: 11px; font-weight: 800; letter-spacing: 0.4px; background: transparent; border: none;")
                 self.timer_lbl.setText(st.get("elapsed_str", "00:00:00"))
                 self.timer_lbl.setStyleSheet("color: #fef08a; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
                 self.timer_lbl.setVisible(True)
-                self.extra_lbl.setText("· Aufnahme prüfen!")
                 self.extra_lbl.setStyleSheet("color: #f7bd2e; font-size: 10px; font-weight: 700; background: transparent; border: none;")
                 self.extra_lbl.setVisible(True)
             else:
@@ -1139,6 +1151,15 @@ class BodycamTabWidget(QWidget):
         self._init_ui()
         self.refresh_all()
 
+        # Live-Status-Timer (aktualisiert REC-Laufzeit & Medal/OBS-Aufnahmestatus alle 2 Sek. wenn sichtbar)
+        self._live_timer = QTimer(self)
+        self._live_timer.timeout.connect(self._on_live_status_tick)
+        self._live_timer.start(2000)
+
+    def _on_live_status_tick(self):
+        if self.isVisible():
+            self.refresh_status()
+
     def _init_ui(self):
         t = self.t
         self.setStyleSheet("background: transparent; border: none;")
@@ -1561,11 +1582,26 @@ class BodycamTabWidget(QWidget):
             if st_code == "disabled":
                 self.recorder_pill.setVisible(False)
             elif st_code == "recording":
-                self.recorder_pill.setText(f"● {prog} NIMMT AUF")
+                cap_app = rec_info.get("captured_app", "")
+                cap_suffix = f" ({cap_app[:18]})" if cap_app else ""
+                self.recorder_pill.setText(f"● {prog} NIMMT AUF{cap_suffix}")
                 self.recorder_pill.setStyleSheet("""
                     background-color: rgba(75, 212, 163, 0.14);
                     color: #4bd4a3;
                     border: 1px solid rgba(75, 212, 163, 0.45);
+                    border-radius: 7px;
+                    padding: 4px 8px;
+                    font-size: 10px;
+                    font-weight: 800;
+                """)
+                self.recorder_pill.setVisible(True)
+            elif st_code == "wrong_app":
+                cap_app = rec_info.get("captured_app", "anderes Fenster")
+                self.recorder_pill.setText(f"● {prog}: {cap_app[:18]} (nicht GTA!)")
+                self.recorder_pill.setStyleSheet("""
+                    background-color: rgba(247, 189, 46, 0.16);
+                    color: #f7bd2e;
+                    border: 1px solid rgba(247, 189, 46, 0.55);
                     border-radius: 7px;
                     padding: 4px 8px;
                     font-size: 10px;
@@ -2134,11 +2170,25 @@ class BodycamRequestDialog(QDialog):
             self.rec_status_lbl.setText("● Aufnahme-Check aus")
             self.rec_status_lbl.setStyleSheet("color: #71717a; font-size: 11px; font-weight: 600;")
         elif st_code == "recording":
-            self.rec_status_lbl.setText(f"● {prog} NIMMT AUF")
+            cap_app = rec_info.get("captured_app", "")
+            cap_suffix = f" ({cap_app[:18]})" if cap_app else ""
+            self.rec_status_lbl.setText(f"● {prog} NIMMT AUF{cap_suffix}")
             self.rec_status_lbl.setStyleSheet("""
                 background-color: rgba(75, 212, 163, 0.14);
                 color: #4bd4a3;
                 border: 1px solid rgba(75, 212, 163, 0.45);
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 800;
+            """)
+        elif st_code == "wrong_app":
+            cap_app = rec_info.get("captured_app", "anderes Fenster")
+            self.rec_status_lbl.setText(f"● {prog}: {cap_app[:18]} (nicht GTA!)")
+            self.rec_status_lbl.setStyleSheet("""
+                background-color: rgba(247, 189, 46, 0.16);
+                color: #f7bd2e;
+                border: 1px solid rgba(247, 189, 46, 0.55);
                 border-radius: 7px;
                 padding: 4px 9px;
                 font-size: 11px;

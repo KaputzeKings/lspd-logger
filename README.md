@@ -1,12 +1,22 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.6)
+# 👮‍♂️ LSPD Log Assistent (v1.5.7)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.6)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.7)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD mit echter Aufnahme-Erkennung, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD mit echter GTA/Medal/OBS-Aufnahme-Erkennung, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.7
+
+* **Präzise Medal-Spielerkennung (keine Fehl-Anzeige mehr bei falschem Fenster!):**
+  * Gleicht Medal `recorder-management.log` jetzt zusätzlich live mit `discord-rpc.log` ab.
+  * Wenn Medal im Hintergrund versehentlich ein anderes Programm aufnimmt (z. B. *DaVinci Resolve* oder ein anderes Spiel) statt **GTA V / FiveM / RAGEMP / Screen**, zeigt das HUD **nicht** mehr fälschlich `● REC` an, sondern warnt sofort gelb (**`● NICHT GTA! · Medal: ...`**).
+* **Schnelle 2-Sekunden Live-Aktualisierung:**
+  * Sowohl das **`● REC`-Mini-HUD** als auch der **Bodycam-Tab** aktualisieren den echten Aufnahmestatus jetzt sofort bei Statuswechseln (`force_probe`) sowie laufend **alle 2 Sekunden** statt alle 10 Sekunden — keine hängengebliebene `REC`-Anzeige mehr!
 
 ---
 

@@ -153,51 +153,120 @@ def _is_file_exclusively_locked(filepath):
         return False
 
 
-def _check_medal_recording_state(video_dir=""):
+GTA_CAPTURE_KEYWORDS = (
+    "grand theft auto", "gta", "fivem", "ragemp", "rage multiplayer", "rage mp",
+    "grandrp", "grand rp", "alt:v", "altv", "screen", "desktop", "monitor", "display"
+)
+
+
+def _get_medal_rpc_captured_app():
     """
-    Prüft den ECHTEN Medal-Aufnahmestatus:
-    1. Liest %APPDATA%\\Medal\\.logs\\recorder-management.log
-       ('recorder state: active -> capturing' vs. 'capturing -> ready')
-    2. Prüft zusätzlich Medal\\Temp\\RecordingBuffer\\buffer-vbuf-*.bin Aktivität.
-    Gibt (is_recording: bool, detail: str, state_token: str) zurück.
+    Liest aus %APPDATA%\\Medal\\.logs\\discord-rpc.log, WELCHES Spiel/Fenster Medal
+    gerade aktiv aufnimmt (z. B. 'Grand Theft Auto V' vs. 'Davinci Resolve').
+    Gibt (has_info: bool, is_active: bool, app_name: str) zurück.
     """
     appdata = os.environ.get("APPDATA", "")
+    rpc_log = os.path.join(appdata, "Medal", ".logs", "discord-rpc.log")
+    if not appdata or not os.path.isfile(rpc_log):
+        return False, False, ""
+
+    tail = _read_file_tail_text(rpc_log, max_bytes=48000)
+    if "NEW LOGS STARTING" in tail:
+        tail = tail.rsplit("NEW LOGS STARTING", 1)[-1]
+
+    last_push = None
+    last_clear_idx = -1
+    last_push_idx = -1
+
+    lines = tail.splitlines()
+    for idx, line in enumerate(lines):
+        if "Clearing activity update through RPC" in line:
+            last_clear_idx = idx
+        elif "Pushing activity update through RPC:" in line:
+            m = re.search(r"Pushing activity update through RPC:\s*(?:Clipping|Recording|Playing)?\s*(.+)$", line, re.IGNORECASE)
+            if m:
+                last_push = m.group(1).strip()
+                last_push_idx = idx
+
+    if last_push_idx == -1 and last_clear_idx == -1:
+        return False, False, ""
+    if last_push_idx > last_clear_idx and last_push:
+        return True, True, last_push
+    return True, False, ""
+
+
+def _check_medal_recording_state(video_dir=""):
+    """
+    Prüft den ECHTEN Medal-Aufnahmestatus inkl. Spiel-Abgleich:
+    1. Prüft zuerst, ob eine aktive MP4-Datei im Medal-Video-Ordner gerade wächst.
+    2. Liest %APPDATA%\\Medal\\.logs\\recorder-management.log
+       ('recorder state: active -> capturing' vs. 'capturing -> ready')
+    3. Gleicht mit %APPDATA%\\Medal\\.logs\\discord-rpc.log ab, ob Medal wirklich
+       GTA V / FiveM / RAGEMP / Screen aufnimmt (und NICHT versehentlich z. B. DaVinci Resolve!).
+    Gibt (state_code: str, detail: str, app_name: str) zurück.
+      state_code in ('recording', 'wrong_app', 'idle')
+    """
+    # 0. Direkt aktiv wachsende Video-Datei im Clips-Ordner?
+    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
+    if disk_rec:
+        return "recording", disk_msg, ""
+
+    appdata = os.environ.get("APPDATA", "")
     log_path = os.path.join(appdata, "Medal", ".logs", "recorder-management.log")
+    last_state = ""
     if appdata and os.path.isfile(log_path):
         tail = _read_file_tail_text(log_path, max_bytes=48000)
-        # Nur Einträge nach dem letzten "NEW LOGS STARTING" auswerten
         if "NEW LOGS STARTING" in tail:
             tail = tail.rsplit("NEW LOGS STARTING", 1)[-1]
         matches = re.findall(r"recorder state:\s*[a-zA-Z0-9_]+\s*->\s*([a-zA-Z0-9_]+)", tail, re.IGNORECASE)
         if matches:
             last_state = matches[-1].lower()
-            if last_state == "capturing":
-                return True, "Medal nimmt aktiv auf (capturing)", last_state
-            return False, f"Medal offen, nimmt NICHT auf ({last_state})", last_state
 
-    # Fallback: RecordingBuffer Aktivität prüfen
-    medal_roots = []
-    if video_dir:
-        medal_roots.append(os.path.dirname(video_dir))
-        medal_roots.append(video_dir)
-    medal_roots.append(os.path.join(os.path.expanduser("~"), "Videos", "Medal"))
+    has_rpc, rpc_active, rpc_app = _get_medal_rpc_captured_app()
 
-    now = time.time()
-    for root in medal_roots:
-        buf_dir = os.path.join(root, "Temp", "RecordingBuffer")
-        if os.path.isdir(buf_dir):
-            try:
-                latest_m = 0.0
-                for fn in os.listdir(buf_dir):
-                    if fn.startswith("buffer-vbuf") and fn.endswith(".bin"):
-                        mt = os.path.getmtime(os.path.join(buf_dir, fn))
-                        if mt > latest_m:
-                            latest_m = mt
-                if latest_m > 0 and (now - latest_m) <= 180:
-                    return True, "Medal RecordingBuffer aktiv", "capturing"
-            except Exception:
-                pass
-    return False, "Medal offen, keine aktive Aufnahme erkannt", "idle"
+    # Wenn recorder-management.log eindeutig NICHT 'capturing' ist -> idle!
+    if last_state and last_state != "capturing":
+        return "idle", f"Medal offen, nimmt NICHT auf ({last_state})", ""
+
+    # Wenn RPC eindeutig 'Clearing activity' als letztes meldet -> idle!
+    if has_rpc and not rpc_active:
+        return "idle", "Medal offen, nimmt aktuell kein Spiel auf", ""
+
+    # Wenn Medal capturing meldet (oder RPC aktiv ist): prüfen WELCHES Fenster aufgenommen wird!
+    if last_state == "capturing" or (has_rpc and rpc_active):
+        if has_rpc and rpc_active and rpc_app:
+            low_app = rpc_app.lower()
+            is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
+            if not is_gta_or_screen:
+                return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
+            return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
+
+        # Kein RPC-Eintrag vorhanden (z. B. Discord RPC in Medal deaktiviert):
+        # Prüfen ob RecordingBuffer frisch geschrieben wurde (<= 150s)
+        medal_roots = []
+        if video_dir:
+            medal_roots.append(os.path.dirname(video_dir))
+            medal_roots.append(video_dir)
+        medal_roots.append(os.path.join(os.path.expanduser("~"), "Videos", "Medal"))
+        now = time.time()
+        for root in medal_roots:
+            buf_dir = os.path.join(root, "Temp", "RecordingBuffer")
+            if os.path.isdir(buf_dir):
+                try:
+                    latest_m = 0.0
+                    for fn in os.listdir(buf_dir):
+                        if fn.startswith("buffer-vbuf") and fn.endswith(".bin"):
+                            mt = os.path.getmtime(os.path.join(buf_dir, fn))
+                            if mt > latest_m:
+                                latest_m = mt
+                    if latest_m > 0 and (now - latest_m) <= 150:
+                        return "recording", "Medal nimmt aktiv auf (capturing)", ""
+                except Exception:
+                    pass
+        if last_state == "capturing":
+            return "recording", "Medal nimmt aktiv auf (capturing)", ""
+
+    return "idle", "Medal offen, nimmt aktuell NICHT auf", ""
 
 
 def _check_obs_recording_state(video_dir=""):
@@ -309,7 +378,16 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
     is_obs = ("obs" in low_preset) or ("obs64" in low_spec) or ("obs32" in low_spec)
 
     if is_medal:
-        rec_on, detail, _ = _check_medal_recording_state(video_dir=video_dir)
+        m_state, detail, captured_app = _check_medal_recording_state(video_dir=video_dir)
+        return {
+            "state": m_state,
+            "process_running": True,
+            "is_recording": (m_state == "recording"),
+            "program_label": program_label,
+            "matched_process": matched_proc,
+            "captured_app": captured_app,
+            "detail": detail,
+        }
     elif is_obs:
         rec_on, detail, _ = _check_obs_recording_state(video_dir=video_dir)
     else:
@@ -323,6 +401,7 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
         "is_recording": bool(rec_on),
         "program_label": program_label,
         "matched_process": matched_proc,
+        "captured_app": "",
         "detail": detail,
     }
 

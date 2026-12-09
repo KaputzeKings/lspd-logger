@@ -35,7 +35,7 @@ from bodycam_requests import (
     extract_discord_channel_id, analyze_bodycam_request
 )
 
-CURRENT_VERSION = "1.5.6"
+CURRENT_VERSION = "1.5.7"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -3439,7 +3439,7 @@ def main():
 
     def handle_bodycam_status_changed():
         try:
-            bodycam_rec_hud.refresh_state()
+            bodycam_rec_hud.refresh_state(force_probe=True)
         except Exception as e:
             log(f"[Bodycam REC HUD Error] {e}")
 
@@ -3560,7 +3560,7 @@ def main():
         calc_overlay.update_theme(calc_theme_name)
         calc_overlay.refresh_bodycam_gallery()
         try:
-            bodycam_rec_hud.refresh_state()
+            bodycam_rec_hud.refresh_state(force_probe=True)
         except Exception:
             pass
         try:

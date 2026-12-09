@@ -1299,6 +1299,15 @@ class BodycamController:
                                     self.play_beep(500, 180)
                                 except Exception:
                                     pass
+                            elif st_code == "wrong_app":
+                                wrong_name = rec_info.get("captured_app", "anderes Fenster")
+                                recorder_missing_warn = f"ACHTUNG: {rec_info['program_label']} nimmt '{wrong_name}' auf (NICHT GTA)!"
+                                self.log(f"[Bodycam Warnung] {rec_info['detail']}")
+                                try:
+                                    self.play_beep(780, 120)
+                                    self.play_beep(560, 160)
+                                except Exception:
+                                    pass
                             elif st_code == "idle":
                                 recorder_missing_warn = f"ACHTUNG: {rec_info['program_label']} offen, nimmt aber NICHT auf!"
                                 self.log(f"[Bodycam Warnung] {rec_info['detail']}")
