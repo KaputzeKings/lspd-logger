@@ -1274,34 +1274,44 @@ class BodycamController:
                 rec_stopped = False
                 recorder_missing_warn = ""
 
-                # Bei Dienstbeginn: Prüfen ob Aufnahmeprogramm (Medal / OBS / ShadowPlay) läuft!
+                # Bei Dienstbeginn: Aufnahme-Hotkey (falls konfiguriert) zuerst ausführen, dann ECHTEN Aufnahmestatus prüfen!
                 if action_key == "dienstbeginn":
-                    if bool(bcfg.get("check_recorder_running", True)):
-                        try:
-                            from bodycam_requests import check_recorder_process
-                            proc_ok, matched_proc, target_procs = check_recorder_process(
-                                bcfg.get("recorder_process", ""),
-                                bcfg.get("recorder_preset", "")
-                            )
-                            if not proc_ok and target_procs:
-                                preset_lbl = bcfg.get("recorder_preset") or target_procs[0]
-                                recorder_missing_warn = f"ACHTUNG: {preset_lbl} läuft NICHT!"
-                                self.log(f"[Bodycam Warnung] {recorder_missing_warn} (geprüft: {target_procs})")
-                                try:
-                                    self.play_beep(650, 140)
-                                    self.play_beep(520, 180)
-                                except Exception:
-                                    pass
-                            elif matched_proc:
-                                self.log(f"[Bodycam] Aufnahmeprogramm aktiv: {matched_proc}")
-                        except Exception as re_err:
-                            self.log(f"[Bodycam Process Check Error] {re_err}")
-
                     if auto_rec and not was_active:
                         self.log(f"[Bodycam] Starte Dienst-Aufnahme via Hotkey '{rec_hk}'")
                         send_hotkey_combo(rec_hk)
                         rec_started = True
-                        time.sleep(0.45)
+                        time.sleep(0.55)
+
+                    if bool(bcfg.get("check_recorder_running", True)):
+                        try:
+                            from bodycam_requests import detect_active_recording_status
+                            rec_info = detect_active_recording_status(
+                                bcfg.get("recorder_process", ""),
+                                bcfg.get("recorder_preset", ""),
+                                video_dir=bcfg.get("video_dir", "")
+                            )
+                            st_code = rec_info.get("state")
+                            if st_code == "stopped":
+                                recorder_missing_warn = f"ACHTUNG: {rec_info['program_label']} läuft NICHT!"
+                                self.log(f"[Bodycam Warnung] {rec_info['detail']}")
+                                try:
+                                    self.play_beep(650, 140)
+                                    self.play_beep(500, 180)
+                                except Exception:
+                                    pass
+                            elif st_code == "idle":
+                                recorder_missing_warn = f"ACHTUNG: {rec_info['program_label']} offen, nimmt aber NICHT auf!"
+                                self.log(f"[Bodycam Warnung] {rec_info['detail']}")
+                                try:
+                                    self.play_beep(750, 120)
+                                    self.play_beep(580, 160)
+                                except Exception:
+                                    pass
+                            elif st_code == "recording":
+                                self.log(f"[Bodycam] Aktive Aufnahme bestätigt: {rec_info['detail']}")
+                        except Exception as re_err:
+                            self.log(f"[Bodycam Recording Check Error] {re_err}")
+
                     self.store.start_shift_session()
                     if on_status_changed:
                         on_status_changed()

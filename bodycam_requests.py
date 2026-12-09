@@ -119,6 +119,214 @@ def check_recorder_process(process_spec, preset_name=""):
     return False, "", targets
 
 
+def _read_file_tail_text(filepath, max_bytes=48000):
+    try:
+        size = os.path.getsize(filepath)
+        with open(filepath, "rb") as f:
+            if size > max_bytes:
+                f.seek(size - max_bytes)
+            raw = f.read()
+        return raw.decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def _is_file_exclusively_locked(filepath):
+    """Prüft ohne die Datei zu verändern, ob ein Aufnahmeprogramm sie gerade aktiv schreibt."""
+    try:
+        GENERIC_READ = 0x80000000
+        OPEN_EXISTING = 3
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.argtypes = (
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE
+        )
+        k32.CreateFileW.restype = wintypes.HANDLE
+        h = k32.CreateFileW(filepath, GENERIC_READ, 0, None, OPEN_EXISTING, 0, None)
+        if h == INVALID_HANDLE_VALUE:
+            err = ctypes.windll.kernel32.GetLastError()
+            return err == 32  # ERROR_SHARING_VIOLATION
+        k32.CloseHandle(h)
+        return False
+    except Exception:
+        return False
+
+
+def _check_medal_recording_state(video_dir=""):
+    """
+    Prüft den ECHTEN Medal-Aufnahmestatus:
+    1. Liest %APPDATA%\\Medal\\.logs\\recorder-management.log
+       ('recorder state: active -> capturing' vs. 'capturing -> ready')
+    2. Prüft zusätzlich Medal\\Temp\\RecordingBuffer\\buffer-vbuf-*.bin Aktivität.
+    Gibt (is_recording: bool, detail: str, state_token: str) zurück.
+    """
+    appdata = os.environ.get("APPDATA", "")
+    log_path = os.path.join(appdata, "Medal", ".logs", "recorder-management.log")
+    if appdata and os.path.isfile(log_path):
+        tail = _read_file_tail_text(log_path, max_bytes=48000)
+        # Nur Einträge nach dem letzten "NEW LOGS STARTING" auswerten
+        if "NEW LOGS STARTING" in tail:
+            tail = tail.rsplit("NEW LOGS STARTING", 1)[-1]
+        matches = re.findall(r"recorder state:\s*[a-zA-Z0-9_]+\s*->\s*([a-zA-Z0-9_]+)", tail, re.IGNORECASE)
+        if matches:
+            last_state = matches[-1].lower()
+            if last_state == "capturing":
+                return True, "Medal nimmt aktiv auf (capturing)", last_state
+            return False, f"Medal offen, nimmt NICHT auf ({last_state})", last_state
+
+    # Fallback: RecordingBuffer Aktivität prüfen
+    medal_roots = []
+    if video_dir:
+        medal_roots.append(os.path.dirname(video_dir))
+        medal_roots.append(video_dir)
+    medal_roots.append(os.path.join(os.path.expanduser("~"), "Videos", "Medal"))
+
+    now = time.time()
+    for root in medal_roots:
+        buf_dir = os.path.join(root, "Temp", "RecordingBuffer")
+        if os.path.isdir(buf_dir):
+            try:
+                latest_m = 0.0
+                for fn in os.listdir(buf_dir):
+                    if fn.startswith("buffer-vbuf") and fn.endswith(".bin"):
+                        mt = os.path.getmtime(os.path.join(buf_dir, fn))
+                        if mt > latest_m:
+                            latest_m = mt
+                if latest_m > 0 and (now - latest_m) <= 180:
+                    return True, "Medal RecordingBuffer aktiv", "capturing"
+            except Exception:
+                pass
+    return False, "Medal offen, keine aktive Aufnahme erkannt", "idle"
+
+
+def _check_obs_recording_state(video_dir=""):
+    """
+    Prüft den ECHTEN OBS-Studio Aufnahmestatus über das aktuelle OBS-Log
+    ('==== Recording Start ====' vs. '==== Recording Stop ====') + Datei-Check.
+    """
+    appdata = os.environ.get("APPDATA", "")
+    logs_dir = os.path.join(appdata, "obs-studio", "logs")
+    if appdata and os.path.isdir(logs_dir):
+        try:
+            txt_files = [
+                os.path.join(logs_dir, f)
+                for f in os.listdir(logs_dir)
+                if f.lower().endswith(".txt")
+            ]
+            if txt_files:
+                latest_log = max(txt_files, key=os.path.getmtime)
+                tail = _read_file_tail_text(latest_log, max_bytes=64000)
+                idx_start = tail.rfind("==== Recording Start ====")
+                idx_stop = tail.rfind("==== Recording Stop ====")
+                idx_shut = tail.rfind("==== Shutting down ====")
+                if idx_start != -1 and idx_start > idx_stop and idx_start > idx_shut:
+                    return True, "OBS Studio nimmt aktiv auf", "recording"
+                if idx_shut > idx_start or idx_stop >= idx_start:
+                    # Noch kurz prüfen, ob gerade eine Datei aktiv geschrieben wird
+                    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
+                    if disk_rec:
+                        return True, disk_msg, "recording"
+                    return False, "OBS Studio offen, nimmt NICHT auf", "idle"
+        except Exception:
+            pass
+
+    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
+    if disk_rec:
+        return True, disk_msg, "recording"
+    return False, "OBS Studio offen, nimmt NICHT auf", "idle"
+
+
+def _check_active_disk_recording(video_dir=""):
+    """
+    Universeller Check für ShadowPlay / ReLive / OBS / Sonstige:
+    Prüft ob eine Video-Datei im Aufnahme-Ordner gerade frisch geschrieben (<= 12 Sek.)
+    oder zum Schreiben exklusiv gesperrt ist.
+    """
+    if not video_dir or not os.path.isdir(video_dir):
+        return False, ""
+    now = time.time()
+    recent_exts = (".mp4", ".mkv", ".mov", ".flv", ".ts", ".webm", ".dvr")
+    try:
+        checked = 0
+        for root, dirs, files in os.walk(video_dir):
+            dirs[:] = [d for d in dirs if d.lower() not in ("clips_export", "__pycache__", "thumbnails")]
+            for fn in files:
+                if not fn.lower().endswith(recent_exts):
+                    continue
+                fp = os.path.join(root, fn)
+                checked += 1
+                if checked > 120:
+                    break
+                try:
+                    mt = os.path.getmtime(fp)
+                    age = now - mt
+                    if age <= 12.0:
+                        return True, f"Aktive Video-Aufnahme erkannt ({fn})"
+                    if age <= 600.0 and _is_file_exclusively_locked(fp):
+                        return True, f"Video-Datei wird aktiv geschrieben ({fn})"
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return False, ""
+
+
+def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
+    """
+    Echter 3-Stufen-Aufnahmestatus-Check:
+      - 'recording': Programm läuft UND nimmt wirklich aktiv auf!
+      - 'idle':      Programm ist offen, nimmt aber NICHT auf!
+      - 'stopped':   Aufnahmeprogramm läuft gar nicht!
+      - 'disabled':  Kein Prozess konfiguriert.
+    """
+    program_label = (preset_name or "Aufnahme").split(" ")[0]
+    proc_ok, matched_proc, targets = check_recorder_process(process_spec, preset_name)
+    if not targets:
+        return {
+            "state": "disabled",
+            "process_running": True,
+            "is_recording": False,
+            "program_label": program_label,
+            "matched_process": "",
+            "detail": "Kein Aufnahmeprogramm konfiguriert",
+        }
+
+    if not proc_ok:
+        return {
+            "state": "stopped",
+            "process_running": False,
+            "is_recording": False,
+            "program_label": program_label,
+            "matched_process": "",
+            "detail": f"{program_label} läuft nicht ({', '.join(targets)})",
+        }
+
+    # Programm läuft -> jetzt ECHTEN aktiven Aufnahmestatus prüfen!
+    low_preset = (preset_name or "").lower()
+    low_spec = (process_spec or "").lower()
+    is_medal = ("medal" in low_preset) or ("medal" in low_spec)
+    is_obs = ("obs" in low_preset) or ("obs64" in low_spec) or ("obs32" in low_spec)
+
+    if is_medal:
+        rec_on, detail, _ = _check_medal_recording_state(video_dir=video_dir)
+    elif is_obs:
+        rec_on, detail, _ = _check_obs_recording_state(video_dir=video_dir)
+    else:
+        rec_on, detail = _check_active_disk_recording(video_dir=video_dir)
+        if not rec_on:
+            detail = f"{program_label} offen, keine aktive Aufnahme-Datei im Video-Ordner"
+
+    return {
+        "state": "recording" if rec_on else "idle",
+        "process_running": True,
+        "is_recording": bool(rec_on),
+        "program_label": program_label,
+        "matched_process": matched_proc,
+        "detail": detail,
+    }
+
+
 # =============================================================================
 # 2. DEUTSCHER DATUMS- & UHRZEIT-PARSER FÜR BODYCAM-ANFORDERUNGEN
 # =============================================================================
@@ -276,10 +484,28 @@ def scan_video_recordings(video_dir, max_files=200):
     return results
 
 
+def extract_medal_filename_start_epoch(filename):
+    """
+    Medal kodiert die exakte Start-Uhrzeit direkt im Dateinamen, z. B.:
+    'MedalTVMoonSweepers20261124204535722.mp4' -> 2026-11-24 20:45:35
+    """
+    m = re.search(r"(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})", str(filename or ""))
+    if not m:
+        return None
+    try:
+        dt = datetime.datetime(
+            int(m.group(1)), int(m.group(2)), int(m.group(3)),
+            int(m.group(4)), int(m.group(5)), int(m.group(6))
+        )
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
 def find_matching_video_for_time(video_dir, target_epoch, shift_start_epoch=None, shift_end_epoch=None):
     """
     Findet die passende Dienst-Aufnahme-Datei (.mp4/.mkv/...) für den gesuchten Zeitpunkt.
-    Nutzt Dateizeit + Videodauer (Startzeit ≈ mtime - duration, oder ctime).
+    Nutzt Medal-Dateinamen-Zeitstempel (exakt!) oder Dateizeit + Videodauer (mtime - duration).
     """
     videos = scan_video_recordings(video_dir)
     if not videos:
@@ -290,11 +516,17 @@ def find_matching_video_for_time(video_dir, target_epoch, shift_start_epoch=None
 
     for v in videos:
         # Grober Vorfilter: Datei muss zeitlich in der Nähe des Ziels liegen (±18 Std.)
-        if abs(v["mtime"] - target_epoch) > 18 * 3600 and abs(v["ctime"] - target_epoch) > 18 * 3600:
+        fn_start = extract_medal_filename_start_epoch(v["filename"])
+        if fn_start is None and abs(v["mtime"] - target_epoch) > 18 * 3600 and abs(v["ctime"] - target_epoch) > 18 * 3600:
+            continue
+        if fn_start is not None and abs(fn_start - target_epoch) > 18 * 3600:
             continue
 
         dur = get_video_duration_sec(v["path"])
-        if dur > 1.0:
+        if fn_start is not None:
+            est_start = fn_start
+            est_end = (fn_start + dur) if dur > 1.0 else max(v["mtime"], fn_start + 60)
+        elif dur > 1.0:
             est_start = v["mtime"] - dur
             est_end = v["mtime"]
         else:

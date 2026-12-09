@@ -35,7 +35,7 @@ from bodycam_requests import (
     extract_discord_channel_id, analyze_bodycam_request
 )
 
-CURRENT_VERSION = "1.5.5"
+CURRENT_VERSION = "1.5.6"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 

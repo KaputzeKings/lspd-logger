@@ -17,7 +17,8 @@ from bodycam_manager import (
     normalize_hotkey_str, format_hotkey_display, format_duration_hms
 )
 from bodycam_requests import (
-    check_recorder_process, parse_german_datetime_from_text,
+    check_recorder_process, detect_active_recording_status,
+    parse_german_datetime_from_text,
     analyze_bodycam_request, open_video_at_offset, cut_video_clip_ffmpeg,
     find_ffmpeg, build_proof_message_text, send_bodycam_proof_to_discord,
     extract_discord_channel_id
@@ -200,6 +201,8 @@ class BodycamRecHUD(QWidget):
         self._no_activate = True
         self._blink_on = True
         self._warn_until = 0.0
+        self._last_rec_probe_t = 0.0
+        self._last_rec_probe_state = "recording"
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -316,34 +319,67 @@ class BodycamRecHUD(QWidget):
         self._blink_on = not self._blink_on
 
         if active:
-            dot_col = "#ef4444" if self._blink_on else "#7f1d1d"
-            self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
-            self.pill.setStyleSheet("""
-                QFrame#recPill {
-                    background-color: rgba(12, 12, 16, 224);
-                    border: 1px solid rgba(239, 68, 68, 0.55);
-                    border-radius: 10px;
-                }
-            """)
-            self.main_lbl.setText("REC")
-            self.main_lbl.setStyleSheet("color: #f87171; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
-            self.timer_lbl.setText(st.get("elapsed_str", "00:00:00"))
-            self.timer_lbl.setStyleSheet("color: #f4f4f5; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
-            self.timer_lbl.setVisible(True)
+            # Alle 10 Sekunden echten Aufnahmestatus prüfen (warnt live falls Medal/OBS stoppt!)
+            if bcfg.get("check_recorder_running", True) and (_t.time() - self._last_rec_probe_t >= 10.0):
+                self._last_rec_probe_t = _t.time()
+                try:
+                    info = detect_active_recording_status(
+                        bcfg.get("recorder_process", ""),
+                        bcfg.get("recorder_preset", ""),
+                        video_dir=bcfg.get("video_dir", "")
+                    )
+                    self._last_rec_probe_state = info.get("state", "recording")
+                except Exception:
+                    self._last_rec_probe_state = "recording"
 
-            sit_cnt = int(st.get("situations_count", 0))
-            mk_cnt = int(st.get("markers_count", 0))
-            parts = []
-            if sit_cnt > 0:
-                parts.append(f"{sit_cnt} Sit.")
-            if mk_cnt > 0:
-                parts.append(f"{mk_cnt} Logs")
-            if parts:
-                self.extra_lbl.setText("· " + " / ".join(parts))
-                self.extra_lbl.setStyleSheet("color: #a1a1aa; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+            rec_broken = bcfg.get("check_recorder_running", True) and self._last_rec_probe_state in ("idle", "stopped")
+            if rec_broken:
+                dot_col = "#f7bd2e" if self._blink_on else "#854d0e"
+                self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
+                self.pill.setStyleSheet("""
+                    QFrame#recPill {
+                        background-color: rgba(24, 18, 8, 232);
+                        border: 1px solid #f7bd2e;
+                        border-radius: 10px;
+                    }
+                """)
+                self.main_lbl.setText("REC STOP!")
+                self.main_lbl.setStyleSheet("color: #f7bd2e; font-size: 11px; font-weight: 800; letter-spacing: 0.4px; background: transparent; border: none;")
+                self.timer_lbl.setText(st.get("elapsed_str", "00:00:00"))
+                self.timer_lbl.setStyleSheet("color: #fef08a; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
+                self.timer_lbl.setVisible(True)
+                self.extra_lbl.setText("· Aufnahme prüfen!")
+                self.extra_lbl.setStyleSheet("color: #f7bd2e; font-size: 10px; font-weight: 700; background: transparent; border: none;")
                 self.extra_lbl.setVisible(True)
             else:
-                self.extra_lbl.setVisible(False)
+                dot_col = "#ef4444" if self._blink_on else "#7f1d1d"
+                self.dot_lbl.setStyleSheet(f"background-color: {dot_col}; border-radius: 4px; border: none;")
+                self.pill.setStyleSheet("""
+                    QFrame#recPill {
+                        background-color: rgba(12, 12, 16, 224);
+                        border: 1px solid rgba(239, 68, 68, 0.55);
+                        border-radius: 10px;
+                    }
+                """)
+                self.main_lbl.setText("REC")
+                self.main_lbl.setStyleSheet("color: #f87171; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; background: transparent; border: none;")
+                self.timer_lbl.setText(st.get("elapsed_str", "00:00:00"))
+                self.timer_lbl.setStyleSheet("color: #f4f4f5; font-size: 11px; font-weight: 700; font-family: Consolas, monospace; background: transparent; border: none;")
+                self.timer_lbl.setVisible(True)
+
+                sit_cnt = int(st.get("situations_count", 0))
+                mk_cnt = int(st.get("markers_count", 0))
+                parts = []
+                if sit_cnt > 0:
+                    parts.append(f"{sit_cnt} Sit.")
+                if mk_cnt > 0:
+                    parts.append(f"{mk_cnt} Logs")
+                if parts:
+                    self.extra_lbl.setText("· " + " / ".join(parts))
+                    self.extra_lbl.setStyleSheet("color: #a1a1aa; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+                    self.extra_lbl.setVisible(True)
+                else:
+                    self.extra_lbl.setVisible(False)
         elif warning:
             dot_col = "#f7bd2e" if self._blink_on else "#854d0e"
             hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
@@ -1511,36 +1547,49 @@ class BodycamTabWidget(QWidget):
             else:
                 self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
 
-        # Aufnahmeprogramm-Status prüfen (Medal / OBS / ShadowPlay)
+        # Echter 3-Stufen-Aufnahmestatus prüfen (Medal capturing / OBS Recording Start / aktive Datei)
         bcfg = self.controller.get_bodycam_cfg()
-        preset_lbl = bcfg.get("recorder_preset", "Aufnahme").split(" ")[0]
         if bcfg.get("check_recorder_running", True):
-            proc_ok, matched_p, targets = check_recorder_process(
+            rec_info = detect_active_recording_status(
                 bcfg.get("recorder_process", ""),
-                bcfg.get("recorder_preset", "")
+                bcfg.get("recorder_preset", ""),
+                video_dir=bcfg.get("video_dir", "")
             )
-            if not targets:
+            st_code = rec_info.get("state")
+            prog = rec_info.get("program_label", "Aufnahme")
+            self.recorder_pill.setToolTip(rec_info.get("detail", ""))
+            if st_code == "disabled":
                 self.recorder_pill.setVisible(False)
-            elif proc_ok:
-                self.recorder_pill.setText(f"● {preset_lbl} AN")
-                self.recorder_pill.setToolTip(f"Aufnahmeprogramm läuft ({matched_p})")
+            elif st_code == "recording":
+                self.recorder_pill.setText(f"● {prog} NIMMT AUF")
                 self.recorder_pill.setStyleSheet("""
-                    background-color: rgba(75, 212, 163, 0.12);
+                    background-color: rgba(75, 212, 163, 0.14);
                     color: #4bd4a3;
-                    border: 1px solid rgba(75, 212, 163, 0.4);
+                    border: 1px solid rgba(75, 212, 163, 0.45);
                     border-radius: 7px;
                     padding: 4px 8px;
                     font-size: 10px;
-                    font-weight: 700;
+                    font-weight: 800;
                 """)
                 self.recorder_pill.setVisible(True)
-            else:
-                self.recorder_pill.setText(f"● {preset_lbl} AUS!")
-                self.recorder_pill.setToolTip(f"Aufnahmeprogramm läuft nicht! Erwartet: {', '.join(targets)}")
+            elif st_code == "idle":
+                self.recorder_pill.setText(f"● {prog} BEREIT (nimmt nicht auf)")
                 self.recorder_pill.setStyleSheet("""
                     background-color: rgba(247, 189, 46, 0.14);
                     color: #f7bd2e;
                     border: 1px solid rgba(247, 189, 46, 0.5);
+                    border-radius: 7px;
+                    padding: 4px 8px;
+                    font-size: 10px;
+                    font-weight: 800;
+                """)
+                self.recorder_pill.setVisible(True)
+            else:
+                self.recorder_pill.setText(f"● {prog} AUS!")
+                self.recorder_pill.setStyleSheet("""
+                    background-color: rgba(239, 68, 68, 0.16);
+                    color: #f87171;
+                    border: 1px solid rgba(239, 68, 68, 0.5);
                     border-radius: 7px;
                     padding: 4px 8px;
                     font-size: 10px;
@@ -2073,26 +2122,41 @@ class BodycamRequestDialog(QDialog):
 
     def _refresh_recorder_status(self):
         bcfg = self.controller.get_bodycam_cfg()
-        preset_lbl = bcfg.get("recorder_preset", "Aufnahmeprogramm")
-        ok, matched, targets = check_recorder_process(
-            bcfg.get("recorder_process", ""), preset_lbl
+        rec_info = detect_active_recording_status(
+            bcfg.get("recorder_process", ""),
+            bcfg.get("recorder_preset", ""),
+            video_dir=bcfg.get("video_dir", "")
         )
-        if not targets:
-            self.rec_status_lbl.setText("● Prozess-Check aus")
+        st_code = rec_info.get("state")
+        prog = rec_info.get("program_label", "Aufnahme")
+        self.rec_status_lbl.setToolTip(rec_info.get("detail", ""))
+        if st_code == "disabled":
+            self.rec_status_lbl.setText("● Aufnahme-Check aus")
             self.rec_status_lbl.setStyleSheet("color: #71717a; font-size: 11px; font-weight: 600;")
-        elif ok:
-            self.rec_status_lbl.setText(f"● {matched} läuft")
+        elif st_code == "recording":
+            self.rec_status_lbl.setText(f"● {prog} NIMMT AUF")
             self.rec_status_lbl.setStyleSheet("""
                 background-color: rgba(75, 212, 163, 0.14);
                 color: #4bd4a3;
-                border: 1px solid rgba(75, 212, 163, 0.4);
+                border: 1px solid rgba(75, 212, 163, 0.45);
                 border-radius: 7px;
                 padding: 4px 9px;
                 font-size: 11px;
-                font-weight: 700;
+                font-weight: 800;
+            """)
+        elif st_code == "idle":
+            self.rec_status_lbl.setText(f"● {prog} BEREIT (nimmt nicht auf)")
+            self.rec_status_lbl.setStyleSheet("""
+                background-color: rgba(247, 189, 46, 0.14);
+                color: #f7bd2e;
+                border: 1px solid rgba(247, 189, 46, 0.5);
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 800;
             """)
         else:
-            self.rec_status_lbl.setText(f"● {preset_lbl.split(' ')[0]} läuft NICHT!")
+            self.rec_status_lbl.setText(f"● {prog} läuft NICHT!")
             self.rec_status_lbl.setStyleSheet("""
                 background-color: rgba(239, 68, 68, 0.16);
                 color: #f87171;

@@ -1,12 +1,29 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.5)
+# 👮‍♂️ LSPD Log Assistent (v1.5.6)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.5)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.6)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD mit echter Aufnahme-Erkennung, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.6
+
+* **Echte aktive Aufnahme-Erkennung (3-Stufen-Status statt nur „Programm offen“):**
+  * **Medal:** Liest live `%APPDATA%\Medal\.logs\recorder-management.log` (`active -> capturing` vs. `capturing -> ready`) sowie `Medal\Temp\RecordingBuffer`!
+  * **OBS Studio:** Liest live das aktuelle OBS-Log (`==== Recording Start ====` vs. `==== Recording Stop ====`) + aktive Video-Dateien!
+  * **ShadowPlay / ReLive / Sonstige:** Prüft aktiv wachsende & zum Schreiben gesperrte Video-Dateien im Aufnahme-Ordner!
+  * **Klare 3-Stufen-Anzeige & Warnung:**
+    * 🟢 **`● Medal NIMMT AUF`** — echte Aufnahme läuft aktiv!
+    * 🟡 **`● Medal BEREIT (nimmt nicht auf)`** — Programm offen, aber Aufnahme läuft **nicht**! Warnt bei Dienstbeginn (`ALT + 1`) sofort per Signalton & Toast!
+    * 🔴 **`● Medal AUS!`** — Programm gar nicht gestartet!
+* **Live-Abbruch-Warnung im `● REC`-Mini-HUD:**
+  * Bricht Medal/OBS mitten im Dienst ab oder wird versehentlich gestoppt, springt das Live-Mini-HUD innerhalb von Sekunden automatisch auf gelb (**`● REC STOP! · Aufnahme prüfen!`**).
+* **Sekundengenaue Medal-Startzeit aus dem Dateinamen:**
+  * Liest die eingebettete Startzeit direkt aus Medal-Aufnahmen (`MedalTV...20261209153012.mp4`), damit der `±3 Min.`-Zeitcode auch bei mehrstündigen Full-Session-Videos exakt stimmt.
 
 ---
 
