@@ -1,12 +1,24 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.8)
+# 👮‍♂️ LSPD Log Assistent (v1.5.9)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.8)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.9)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD mit echter GTA/Medal/OBS-Aufnahme-Erkennung, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD (nur bei offenem GrandRP), Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.5.9
+
+* **Kein falsches „Medal nimmt auf“ mehr (Clip-Buffer vs. echte Vollaufnahme):**
+  * Unterscheidet jetzt exakt zwischen Medals passivem **Clip-Buffer / Instant Replay** (`Clipping ...` → zeigt neutral *BEREIT* statt fälschlich `REC`!) und einer **echten aktiven Vollaufnahme** (aktiv wachsende Video-Datei oder explizites `Recording`).
+* **Nur aktiv, wenn GrandRP / GTA V wirklich läuft (Standard AN):**
+  * Ist GrandRP (`GTA5.exe`, `ragemp_v.exe`, `FiveM.exe` etc.) **nicht gestartet**, bleibt das REC-Overlay komplett unsichtbar auf dem Desktop und die Bodycam-Makros (`ALT + 1` bis `ALT + 4`) werden ignoriert. Sobald GrandRP startet, erscheint das HUD automatisch.
+* **Automatisch zusammen mit GrandRP starten (2 komfortable Wege):**
+  * **Windows-Autostart im Standby** (Einstellungen & System-Tray): Startet unsichtbar mit Windows (ohne Admin-Rechte), bleibt auf dem Desktop komplett ausgeblendet und aktiviert sich automatisch, sobald du GrandRP startest.
+  * **1-Klick „GrandRP + LSPD Desktop-Starter“** (*Einstellungen → Bodycam & Makros*): Erstellt eine fertige Desktop-Verknüpfung, die GrandRP / RAGEMP und den LSPD Log Assistent zusammen mit einem Doppelklick startet.
 
 ---
 

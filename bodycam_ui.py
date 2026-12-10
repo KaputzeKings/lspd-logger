@@ -17,7 +17,7 @@ from bodycam_manager import (
     normalize_hotkey_str, format_hotkey_display, format_duration_hms
 )
 from bodycam_requests import (
-    check_recorder_process, detect_active_recording_status,
+    check_recorder_process, detect_active_recording_status, is_gta_game_running,
     parse_german_datetime_from_text,
     analyze_bodycam_request, open_video_at_offset, cut_video_clip_ffmpeg,
     find_ffmpeg, build_proof_message_text, send_bodycam_proof_to_discord,
@@ -203,6 +203,8 @@ class BodycamRecHUD(QWidget):
         self._warn_until = 0.0
         self._last_rec_probe_t = 0.0
         self._last_rec_probe_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
+        self._last_gta_check_t = 0.0
+        self._gta_running = False
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -310,6 +312,20 @@ class BodycamRecHUD(QWidget):
             if self.isVisible():
                 self.hide()
             return
+
+        # Nur anzeigen, wenn GrandRP / GTA V tatsächlich läuft (sofern aktiviert – Standard AN!)
+        only_gta = bool(bcfg.get("only_when_gta_running", True))
+        if only_gta:
+            if force_probe or (_t.time() - self._last_gta_check_t >= 2.0):
+                self._last_gta_check_t = _t.time()
+                try:
+                    self._gta_running = is_gta_game_running()
+                except Exception:
+                    self._gta_running = False
+            if not self._gta_running:
+                if self.isVisible():
+                    self.hide()
+                return
 
         # IMMER alle 2 Sekunden (oder sofort bei force_probe) echten Aufnahmestatus prüfen –
         # auch bevor ALT+1 gedrückt wurde, damit das HUD sofort erkennt, wenn Medal/OBS aufnimmt!
@@ -1645,6 +1661,20 @@ class BodycamTabWidget(QWidget):
                     font-weight: 800;
                 """)
                 self.recorder_pill.setVisible(True)
+            elif st_code == "standby":
+                cap_app = rec_info.get("captured_app", "")
+                cap_suffix = f" ({cap_app[:16]})" if cap_app else ""
+                self.recorder_pill.setText(f"● {prog} BEREIT{cap_suffix}")
+                self.recorder_pill.setStyleSheet("""
+                    background-color: rgba(94, 162, 239, 0.12);
+                    color: #93c5fd;
+                    border: 1px solid rgba(94, 162, 239, 0.4);
+                    border-radius: 7px;
+                    padding: 4px 8px;
+                    font-size: 10px;
+                    font-weight: 700;
+                """)
+                self.recorder_pill.setVisible(True)
             elif st_code == "wrong_app":
                 cap_app = rec_info.get("captured_app", "anderes Fenster")
                 self.recorder_pill.setText(f"● {prog}: {cap_app[:18]} (nicht GTA!)")
@@ -2231,6 +2261,19 @@ class BodycamRequestDialog(QDialog):
                 padding: 4px 9px;
                 font-size: 11px;
                 font-weight: 800;
+            """)
+        elif st_code == "standby":
+            cap_app = rec_info.get("captured_app", "")
+            cap_suffix = f" ({cap_app[:16]})" if cap_app else ""
+            self.rec_status_lbl.setText(f"● {prog} BEREIT{cap_suffix}")
+            self.rec_status_lbl.setStyleSheet("""
+                background-color: rgba(94, 162, 239, 0.12);
+                color: #93c5fd;
+                border: 1px solid rgba(94, 162, 239, 0.4);
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 700;
             """)
         elif st_code == "wrong_app":
             cap_app = rec_info.get("captured_app", "anderes Fenster")

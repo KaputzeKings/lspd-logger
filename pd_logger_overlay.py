@@ -32,10 +32,12 @@ from bodycam_manager import (
 from bodycam_ui import BodycamToastHUD, BodycamRecHUD, HotkeyRecorderButton, BodycamRequestDialog
 from bodycam_requests import (
     RECORDER_PRESETS, DiscordRequestStore, poll_discord_bodycam_requests,
-    extract_discord_channel_id, analyze_bodycam_request, detect_active_recording_status
+    extract_discord_channel_id, analyze_bodycam_request, detect_active_recording_status,
+    is_gta_game_running, is_windows_autostart_enabled, set_windows_autostart,
+    find_grandrp_launcher_exe, create_grandrp_combo_desktop_shortcut
 )
 
-CURRENT_VERSION = "1.5.8"
+CURRENT_VERSION = "1.5.9"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -2028,9 +2030,25 @@ class SetupDialog(QDialog):
         rec_row1.addWidget(self.bc_rec_pos, 1)
         cbc_rec_lay.addLayout(rec_row1)
 
+        self.cb_bc_only_gta = QCheckBox("REC-HUD && Bodycam-Makros NUR anzeigen/aktivieren, wenn GrandRP / GTA V läuft")
+        self.cb_bc_only_gta.setChecked(bool(bcfg.get("only_when_gta_running", True)))
+        cbc_rec_lay.addWidget(self.cb_bc_only_gta)
+
         self.cb_bc_remind = QCheckBox("Warnen, falls Bodycam beim Loggen noch inaktiv ist (Vergessen-Schutz)")
         self.cb_bc_remind.setChecked(bool(bcfg.get("remind_if_inactive", True)))
         cbc_rec_lay.addWidget(self.cb_bc_remind)
+
+        autostart_row = QHBoxLayout()
+        autostart_row.setSpacing(8)
+        self.cb_bc_autostart = QCheckBox("Mit Windows starten (wartet unsichtbar im Hintergrund bis GrandRP startet)")
+        self.cb_bc_autostart.setChecked(is_windows_autostart_enabled())
+        autostart_row.addWidget(self.cb_bc_autostart, 1)
+
+        self.btn_create_grand_shortcut = QPushButton("GrandRP + LSPD Desktop-Starter erstellen")
+        self.btn_create_grand_shortcut.setToolTip("Erstellt eine Verknüpfung auf dem Desktop, die GrandRP und LSPD Logger zusammen mit 1 Klick startet")
+        self.btn_create_grand_shortcut.clicked.connect(self._create_grandrp_desktop_starter)
+        autostart_row.addWidget(self.btn_create_grand_shortcut)
+        cbc_rec_lay.addLayout(autostart_row)
 
         rec_hk_row = QHBoxLayout()
         rec_hk_row.setSpacing(10)
@@ -2264,6 +2282,7 @@ class SetupDialog(QDialog):
             if hasattr(self, 'bc_rec_mode'):
                 self.bc_rec_mode.setCurrentIndex(0)
                 self.bc_rec_pos.setCurrentText("Oben Links")
+                self.cb_bc_only_gta.setChecked(True)
                 self.cb_bc_remind.setChecked(True)
                 self.bc_record_hotkey_btn.setHotkey("")
                 self.cb_bc_auto_rec.setChecked(True)
@@ -2324,6 +2343,28 @@ class SetupDialog(QDialog):
         chosen = QFileDialog.getExistingDirectory(self, "Bodycam Video-Aufnahme-Ordner auswählen", curr or os.path.expanduser("~"))
         if chosen and hasattr(self, 'bc_video_dir'):
             self.bc_video_dir.setText(chosen)
+
+    def _create_grandrp_desktop_starter(self):
+        detected = find_grandrp_launcher_exe()
+        start_dir = os.path.dirname(detected) if detected else os.path.expanduser("~")
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "GrandRP Launcher oder RAGEMP (.exe / .lnk) auswählen",
+            detected or start_dir,
+            "Programme & Verknüpfungen (*.exe *.lnk);;Alle Dateien (*.*)"
+        )
+        if not chosen:
+            return
+        ok, info = create_grandrp_combo_desktop_shortcut(chosen, BASE_DIR)
+        if ok:
+            QMessageBox.information(
+                self,
+                "Desktop-Starter erstellt!",
+                f"Fertig! Auf deinem Desktop wurde die Verknüpfung erstellt:\n\n{info}\n\n"
+                "Ab jetzt einfach darauf doppelklicken — dann starten GrandRP und der LSPD Log Assistent automatisch zusammen!"
+            )
+        else:
+            QMessageBox.warning(self, "Fehler", f"Verknüpfung konnte nicht erstellt werden:\n{info}")
 
     def pick_bg_color(self):
         col = QColorDialog.getColor(QColor(self.custom_bg), self, "Hintergrundfarbe wählen")
@@ -2423,6 +2464,7 @@ class SetupDialog(QDialog):
                 "screenshot_delay_ms": _safe_int(self.bc_ss_delay.text(), 700, 150, 4000),
                 "rec_hud_mode": self.bc_rec_mode.currentData() if hasattr(self, 'bc_rec_mode') else "always",
                 "rec_hud_position": self.bc_rec_pos.currentText() if hasattr(self, 'bc_rec_pos') else "Oben Links",
+                "only_when_gta_running": self.cb_bc_only_gta.isChecked() if hasattr(self, 'cb_bc_only_gta') else True,
                 "remind_if_inactive": self.cb_bc_remind.isChecked() if hasattr(self, 'cb_bc_remind') else True,
                 "record_hotkey": self.bc_record_hotkey_btn.hotkey() if hasattr(self, 'bc_record_hotkey_btn') else "",
                 "auto_toggle_recording": self.cb_bc_auto_rec.isChecked() if hasattr(self, 'cb_bc_auto_rec') else True,
@@ -2458,6 +2500,8 @@ class SetupDialog(QDialog):
             return
 
         self.apply_to_config_runtime()
+        if hasattr(self, 'cb_bc_autostart'):
+            set_windows_autostart(self.cb_bc_autostart.isChecked())
         save_config(CONFIG)
         global _cached_thread_info
         _cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1}
@@ -3260,6 +3304,9 @@ def start_keyboard_listener():
                         overlay_signal.toggle_bodycam_gallery.emit()
                         return
                     elif matched_bc in BODYCAM_ACTIONS:
+                        if bcfg.get("only_when_gta_running", True) and not is_gta_game_running():
+                            log(f"[Keyboard] Bodycam-Hotkey '{matched_bc}' ignoriert (GrandRP / GTA V läuft nicht)")
+                            return
                         log(f"[Keyboard] Bodycam-Hotkey erkannt -> {matched_bc}")
                         overlay_signal.trigger_bodycam.emit(matched_bc, False)
                         return
@@ -3787,6 +3834,23 @@ def main():
     act_sound.setChecked(CONFIG.get("sound_enabled", True))
     act_sound.triggered.connect(toggle_sound_tray)
     tray_menu.addAction(act_sound)
+
+    def toggle_autostart_tray():
+        new_val = not is_windows_autostart_enabled()
+        ok, _ = set_windows_autostart(new_val)
+        act_autostart.setChecked(is_windows_autostart_enabled())
+        if ok:
+            bodycam_toast.show_toast(
+                "Autostart mit GrandRP (Standby)",
+                "Aktiviert – startet lautlos mit Windows & erscheint automatisch mit GrandRP!" if new_val else "Windows-Autostart deaktiviert.",
+                "#4bd4a3" if new_val else "#71717a"
+            )
+
+    act_autostart = QAction("Automatisch starten (wartet auf GrandRP)", tray_menu)
+    act_autostart.setCheckable(True)
+    act_autostart.setChecked(is_windows_autostart_enabled())
+    act_autostart.triggered.connect(toggle_autostart_tray)
+    tray_menu.addAction(act_autostart)
 
     def delete_last_log_from_tray():
         def worker():

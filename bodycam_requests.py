@@ -160,13 +160,13 @@ GTA_CAPTURE_KEYWORDS = (
 )
 
 GTA_PROCESS_NAMES = (
-    "gta5.exe", "gtav.exe", "playgtav.exe", "ragemp_v.exe", "ragemp.exe",
-    "fivem.exe", "fivem_gtaprocess.exe", "fivem_b", "altv.exe"
+    "gta5.exe", "gta5_enhanced.exe", "gtav.exe", "ragemp_v.exe", "ragemp.exe",
+    "grandrp.exe", "fivem.exe", "fivem_gtaprocess.exe", "fivem_b", "altv.exe"
 )
 
 
 def is_gta_game_running():
-    """Prüft blitzschnell, ob GTA V / GrandRP (RAGEMP) / FiveM gerade läuft."""
+    """Prüft blitzschnell, ob GrandRP (RAGEMP / GTA V) oder FiveM gerade wirklich läuft."""
     running = list_running_process_names()
     for p in running:
         for kw in GTA_PROCESS_NAMES:
@@ -178,18 +178,20 @@ def is_gta_game_running():
 def _get_medal_rpc_captured_app():
     """
     Liest aus %APPDATA%\\Medal\\.logs\\discord-rpc.log, WELCHES Spiel/Fenster Medal
-    gerade aktiv aufnimmt (z. B. 'Grand Theft Auto V' vs. 'Davinci Resolve').
-    Gibt (has_info: bool, is_active: bool, app_name: str) zurück.
+    gerade erfasst und OB es 'Recording' (echte Vollaufnahme) oder nur 'Clipping'
+    (passiver Clip-Buffer / Instant Replay) meldet.
+    Gibt (has_info: bool, is_active: bool, mode_word: str, app_name: str) zurück.
     """
     appdata = os.environ.get("APPDATA", "")
     rpc_log = os.path.join(appdata, "Medal", ".logs", "discord-rpc.log")
     if not appdata or not os.path.isfile(rpc_log):
-        return False, False, ""
+        return False, False, "", ""
 
     tail = _read_file_tail_text(rpc_log, max_bytes=48000)
     if "NEW LOGS STARTING" in tail:
         tail = tail.rsplit("NEW LOGS STARTING", 1)[-1]
 
+    last_mode = ""
     last_push = None
     last_clear_idx = -1
     last_push_idx = -1
@@ -199,30 +201,28 @@ def _get_medal_rpc_captured_app():
         if "Clearing activity update through RPC" in line:
             last_clear_idx = idx
         elif "Pushing activity update through RPC:" in line:
-            m = re.search(r"Pushing activity update through RPC:\s*(?:Clipping|Recording|Playing)?\s*(.+)$", line, re.IGNORECASE)
+            m = re.search(r"Pushing activity update through RPC:\s*(Clipping|Recording|Playing)?\s*(.+)$", line, re.IGNORECASE)
             if m:
-                last_push = m.group(1).strip()
+                last_mode = (m.group(1) or "").strip().lower()
+                last_push = m.group(2).strip()
                 last_push_idx = idx
 
     if last_push_idx == -1 and last_clear_idx == -1:
-        return False, False, ""
+        return False, False, "", ""
     if last_push_idx > last_clear_idx and last_push:
-        return True, True, last_push
-    return True, False, ""
+        return True, True, last_mode, last_push
+    return True, False, "", ""
 
 
 def _check_medal_recording_state(video_dir=""):
     """
-    Prüft den ECHTEN Medal-Aufnahmestatus inkl. Spiel-Abgleich:
-    1. Prüft zuerst, ob eine aktive MP4-Datei im Medal-Video-Ordner gerade wächst.
-    2. Liest %APPDATA%\\Medal\\.logs\\recorder-management.log
-       ('recorder state: active -> capturing' vs. 'capturing -> ready')
-    3. Gleicht mit %APPDATA%\\Medal\\.logs\\discord-rpc.log ab, ob Medal wirklich
-       GTA V / FiveM / RAGEMP / Screen aufnimmt (und NICHT versehentlich z. B. DaVinci Resolve!).
-    Gibt (state_code: str, detail: str, app_name: str) zurück.
-      state_code in ('recording', 'wrong_app', 'idle')
+    Prüft den ECHTEN Medal-Aufnahmestatus – unterscheidet sauber zwischen:
+      - 'recording': Echte aktive Vollaufnahme (wachsende Video-Datei im Video-Ordner ODER explizit 'Recording')
+      - 'standby':   Medal ist nur im passiven Clip-Buffer ('Clipping ...' / Instant Replay), KEINE aktive Vollaufnahme!
+      - 'wrong_app': Medal hängt an einem Nicht-GTA-Fenster
+      - 'idle':      Medal ist offen, aber nicht aktiv
     """
-    # 0. Direkt aktiv wachsende Video-Datei im Clips-Ordner?
+    # 1. Eindeutigster Beweis für echte Vollaufnahme: aktiv wachsende/geschriebene Video-Datei auf der Platte
     disk_rec, disk_msg = _check_active_disk_recording(video_dir)
     if disk_rec:
         return "recording", disk_msg, ""
@@ -238,7 +238,7 @@ def _check_medal_recording_state(video_dir=""):
         if matches:
             last_state = matches[-1].lower()
 
-    has_rpc, rpc_active, rpc_app = _get_medal_rpc_captured_app()
+    has_rpc, rpc_active, rpc_mode, rpc_app = _get_medal_rpc_captured_app()
 
     # Wenn recorder-management.log eindeutig NICHT 'capturing' ist -> idle!
     if last_state and last_state != "capturing":
@@ -248,47 +248,26 @@ def _check_medal_recording_state(video_dir=""):
     if has_rpc and not rpc_active:
         return "idle", "Medal offen, nimmt aktuell kein Spiel auf", ""
 
-    # Wenn Medal capturing meldet (oder RPC aktiv ist): prüfen WELCHES Fenster aufgenommen wird!
     if last_state == "capturing" or (has_rpc and rpc_active):
         gta_running = is_gta_game_running()
-
-        # Prüfen ob RecordingBuffer wirklich aktiv schreibt (neueste vbuf-Datei <= 180 Sek.)
-        buf_fresh = False
-        medal_roots = []
-        if video_dir:
-            medal_roots.append(os.path.dirname(video_dir))
-            medal_roots.append(video_dir)
-        medal_roots.append(os.path.join(os.path.expanduser("~"), "Videos", "Medal"))
-        now = time.time()
-        for root in medal_roots:
-            buf_dir = os.path.join(root, "Temp", "RecordingBuffer")
-            if os.path.isdir(buf_dir):
-                try:
-                    latest_m = 0.0
-                    for fn in os.listdir(buf_dir):
-                        if fn.startswith("buffer-vbuf") and fn.endswith(".bin"):
-                            mt = os.path.getmtime(os.path.join(buf_dir, fn))
-                            if mt > latest_m:
-                                latest_m = mt
-                    if latest_m > 0 and (now - latest_m) <= 180:
-                        buf_fresh = True
-                        break
-                except Exception:
-                    pass
 
         if has_rpc and rpc_active and rpc_app:
             low_app = rpc_app.lower()
             is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
-            if is_gta_or_screen:
-                return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
-            # Falls GTA/RAGEMP/FiveM gerade aktiv läuft und Medal capturing + RecordingBuffer aktiv ist,
-            # NICHT fälschlich ablehnen (manche Server/Launcher melden im RPC einen eigenen Fensternamen!)
-            if gta_running and (last_state == "capturing" or buf_fresh):
-                return "recording", f"Medal nimmt aktiv auf ({rpc_app} / GTA aktiv)", rpc_app
-            return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
 
-        if buf_fresh or last_state == "capturing":
-            return "recording", "Medal nimmt aktiv auf (capturing)", "Screen/Game"
+            # Explizites 'Recording ...' = echte Full-Session-Aufnahme!
+            if rpc_mode == "recording":
+                if is_gta_or_screen or gta_running:
+                    return "recording", f"Medal Vollaufnahme aktiv ({rpc_app})", rpc_app
+                return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
+
+            # 'Clipping ...' = nur passiver Clip-Buffer (Instant Replay), NICHT als aktive Vollaufnahme lügen!
+            if not is_gta_or_screen and not gta_running:
+                return "wrong_app", f"Medal hängt an '{rpc_app}' – NICHT GTA/GrandRP!", rpc_app
+            return "standby", f"Medal bereit (Clip-Buffer: {rpc_app})", rpc_app
+
+        # Kein RPC-Text vorhanden -> ohne wachsende MP4-Datei nur als Standby/Bereit melden!
+        return "standby", "Medal bereit (Standby / Clip-Buffer)", ""
 
     return "idle", "Medal offen, nimmt aktuell NICHT auf", ""
 
@@ -1175,3 +1154,135 @@ def poll_discord_bodycam_requests(token, my_user_id, channel_id_raw, badge="", e
         pass
 
     return detected
+
+
+# =============================================================================
+# 5. WINDOWS AUTOSTART (LAUTLOSER STANDBY BIS GRANDRP STARTET) & COMBO-STARTER
+# =============================================================================
+
+_RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE_NAME = "LSPDLogAssistent"
+
+
+def get_app_launch_command():
+    """Gibt den exakten Startbefehl für LSPD Log Assistent (EXE oder Python-Script) zurück."""
+    import sys as _sys
+    if getattr(_sys, "frozen", False):
+        return f'"{os.path.abspath(_sys.executable)}"'
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pd_logger_overlay.py")
+    pyw = os.path.join(os.path.dirname(_sys.executable), "pythonw.exe")
+    exe = pyw if os.path.isfile(pyw) else _sys.executable
+    return f'"{exe}" "{script}"'
+
+
+def is_windows_autostart_enabled():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, _RUN_VALUE_NAME)
+            return bool(str(val or "").strip())
+    except Exception:
+        return False
+
+
+def set_windows_autostart(enabled):
+    """
+    Aktiviert/Deaktiviert den Windows-Autostart (HKCU, ohne Admin-Rechte).
+    Die App startet lautlos im Standby und blendet das HUD automatisch ein, sobald GrandRP läuft.
+    """
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                cmd = get_app_launch_command()
+                winreg.SetValueEx(key, _RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, _RUN_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        return True, "Windows-Autostart aktualisiert."
+    except Exception as e:
+        return False, str(e)
+
+
+def find_grandrp_launcher_exe():
+    """Sucht automatisch nach GrandRP Launcher / RAGEMP auf dem PC."""
+    local = os.environ.get("LOCALAPPDATA", "")
+    prog = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    prog86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    user = os.path.expanduser("~")
+
+    candidates = [
+        os.path.join(local, "Programs", "grand-launcher", "Grand Launcher.exe"),
+        os.path.join(local, "Grand Launcher", "Grand Launcher.exe"),
+        r"C:\RAGEMP\updater.exe",
+        r"C:\RAGEMP\ragemp_v.exe",
+        r"D:\RAGEMP\updater.exe",
+        r"D:\RAGEMP\ragemp_v.exe",
+        os.path.join(prog, "RAGEMP", "updater.exe"),
+        os.path.join(prog86, "RAGEMP", "updater.exe"),
+        os.path.join(user, "Desktop", "Grand Launcher.lnk"),
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return ""
+
+
+def create_grandrp_combo_desktop_shortcut(grandrp_path, base_dir):
+    """
+    Erstellt auf dem Desktop eine Verknüpfung 'GrandRP + LSPD Assistent.lnk',
+    die mit einem Doppelklick sowohl GrandRP / RAGEMP als auch den LSPD Log Assistent startet.
+    """
+    if not grandrp_path or not os.path.isfile(grandrp_path):
+        return False, "Kein gültiger GrandRP / RAGEMP Pfad ausgewählt."
+
+    try:
+        app_cmd = get_app_launch_command()
+        # Silent VBS-Wrapper erstellen, damit kein schwarzes CMD-Fenster aufblitzt
+        vbs_path = os.path.join(base_dir, "Start_GrandRP_und_LSPD.vbs")
+        esc_app = app_cmd.replace('"', '""')
+        esc_grand = f'"{os.path.abspath(grandrp_path)}"'.replace('"', '""')
+        vbs_content = (
+            'Set WshShell = CreateObject("WScript.Shell")\n'
+            f'WshShell.Run "{esc_app}", 1, False\n'
+            'WScript.Sleep 600\n'
+            f'WshShell.Run "{esc_grand}", 1, False\n'
+        )
+        with open(vbs_path, "w", encoding="utf-8") as f:
+            f.write(vbs_content)
+
+        # Desktop-Pfad sauber ermitteln (auch bei OneDrive Desktop!)
+        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                raw_d, _ = winreg.QueryValueEx(k, "Desktop")
+                expanded = os.path.expandvars(str(raw_d))
+                if os.path.isdir(expanded):
+                    desktop = expanded
+        except Exception:
+            pass
+
+        lnk_path = os.path.join(desktop, "GrandRP + LSPD Assistent.lnk")
+        icon_loc = os.path.abspath(grandrp_path) if grandrp_path.lower().endswith(".exe") else ""
+        ps_script = (
+            '$ws = New-Object -ComObject WScript.Shell; '
+            f'$sc = $ws.CreateShortcut("{lnk_path}"); '
+            f'$sc.TargetPath = "wscript.exe"; '
+            f'$sc.Arguments = """{vbs_path}"""; '
+            f'$sc.WorkingDirectory = "{base_dir}"; '
+            '$sc.Description = "Startet GrandRP und den LSPD Log Assistent zusammen"; '
+            + (f'$sc.IconLocation = "{icon_loc},0"; ' if icon_loc else '')
+            + '$sc.Save()'
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            capture_output=True, text=True, timeout=12, creationflags=0x08000000
+        )
+        if res.returncode == 0 and os.path.isfile(lnk_path):
+            return True, lnk_path
+        return False, res.stderr.strip() or "Verknüpfung konnte nicht erstellt werden."
+    except Exception as e:
+        return False, str(e)
