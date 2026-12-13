@@ -193,7 +193,9 @@ class BodycamRecHUD(QWidget):
     """
     Kompakter Live-Bodycam-Indikator (● REC 01:24:10) für die gesamte Schicht.
     100% No-AltTab & Click-Through (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT).
+    Beendet die Bodycam-Schicht automatisch, sobald GrandRP / GTA V geschlossen wird.
     """
+    sessionAutoEnded = Signal()
 
     def __init__(self, controller):
         super().__init__()
@@ -205,6 +207,7 @@ class BodycamRecHUD(QWidget):
         self._last_rec_probe_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
         self._last_gta_check_t = 0.0
         self._gta_running = False
+        self._gta_closed_since = 0.0
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -301,12 +304,39 @@ class BodycamRecHUD(QWidget):
 
     def refresh_state(self, force_probe=False):
         import time as _t
+        now_t = _t.time()
         bcfg = self.controller.get_bodycam_cfg()
         mode = bcfg.get("rec_hud_mode", "always")
         pos_name = bcfg.get("rec_hud_position", "Oben Links")
         st = self.controller.store.get_shift_state()
         active = bool(st.get("active", False))
-        warning = (not active) and (_t.time() < self._warn_until)
+
+        # Jede Sekunde (<= 1s) prüfen, ob GrandRP / GTA V läuft
+        if force_probe or (now_t - self._last_gta_check_t >= 0.95):
+            self._last_gta_check_t = now_t
+            try:
+                self._gta_running = is_gta_game_running()
+            except Exception:
+                self._gta_running = False
+
+        # AUTO-STOPP: Wenn GrandRP / GTA V geschlossen wurde, Bodycam-Schicht automatisch beenden!
+        # Verhindert 22-Stunden-Geisteraufnahmen nach Spielende oder PC-Neustart.
+        if self._gta_running:
+            self._gta_closed_since = 0.0
+        else:
+            if active:
+                if self._gta_closed_since <= 0.0:
+                    self._gta_closed_since = now_t
+                elapsed_sec = int(st.get("elapsed_sec", 0) or 0)
+                if (now_t - self._gta_closed_since >= 8.0) or (elapsed_sec > 10 * 3600):
+                    self.controller.log("[Bodycam Auto-Stop] GrandRP / GTA V geschlossen -> Bodycam-Schicht automatisch beendet.")
+                    self.controller.store.end_shift_session()
+                    self._gta_closed_since = 0.0
+                    active = False
+                    st = self.controller.store.get_shift_state()
+                    self.sessionAutoEnded.emit()
+
+        warning = (not active) and (now_t < self._warn_until)
 
         if mode == "off" and not warning:
             if self.isVisible():
@@ -315,22 +345,14 @@ class BodycamRecHUD(QWidget):
 
         # Nur anzeigen, wenn GrandRP / GTA V tatsächlich läuft (sofern aktiviert – Standard AN!)
         only_gta = bool(bcfg.get("only_when_gta_running", True))
-        if only_gta:
-            if force_probe or (_t.time() - self._last_gta_check_t >= 2.0):
-                self._last_gta_check_t = _t.time()
-                try:
-                    self._gta_running = is_gta_game_running()
-                except Exception:
-                    self._gta_running = False
-            if not self._gta_running:
-                if self.isVisible():
-                    self.hide()
-                return
+        if only_gta and not self._gta_running:
+            if self.isVisible():
+                self.hide()
+            return
 
-        # IMMER alle 2 Sekunden (oder sofort bei force_probe) echten Aufnahmestatus prüfen –
-        # auch bevor ALT+1 gedrückt wurde, damit das HUD sofort erkennt, wenn Medal/OBS aufnimmt!
-        if bcfg.get("check_recorder_running", True) and (force_probe or (_t.time() - self._last_rec_probe_t >= 2.0)):
-            self._last_rec_probe_t = _t.time()
+        # Jede Sekunde (<= 1s) echten Aufnahmestatus prüfen -> blitzschnelle Medal/OBS-Reaktion!
+        if bcfg.get("check_recorder_running", True) and (force_probe or (now_t - self._last_rec_probe_t >= 0.95)):
+            self._last_rec_probe_t = now_t
             try:
                 self._last_rec_probe_info = detect_active_recording_status(
                     bcfg.get("recorder_process", ""),
@@ -1196,10 +1218,10 @@ class BodycamTabWidget(QWidget):
         self._init_ui()
         self.refresh_all()
 
-        # Live-Status-Timer (aktualisiert REC-Laufzeit & Medal/OBS-Aufnahmestatus alle 2 Sek. wenn sichtbar)
+        # Live-Status-Timer (aktualisiert REC-Laufzeit & Medal/OBS-Aufnahmestatus jede Sekunde wenn sichtbar)
         self._live_timer = QTimer(self)
         self._live_timer.timeout.connect(self._on_live_status_tick)
-        self._live_timer.start(2000)
+        self._live_timer.start(1000)
 
     def _on_live_status_tick(self):
         if self.isVisible():

@@ -216,59 +216,50 @@ def _get_medal_rpc_captured_app():
 
 def _check_medal_recording_state(video_dir=""):
     """
-    Prüft den ECHTEN Medal-Aufnahmestatus – unterscheidet sauber zwischen:
-      - 'recording': Echte aktive Vollaufnahme (wachsende Video-Datei im Video-Ordner ODER explizit 'Recording')
-      - 'standby':   Medal ist nur im passiven Clip-Buffer ('Clipping ...' / Instant Replay), KEINE aktive Vollaufnahme!
-      - 'wrong_app': Medal hängt an einem Nicht-GTA-Fenster
-      - 'idle':      Medal ist offen, aber nicht aktiv
+    Blitzschneller (<1 ms) Live-Check für Medal:
+    Liest die letzten 12 KB von recorder-management.log & discord-rpc.log:
+      - 'ready'/'running'/'inactive' -> sofort 'idle' (nimmt NICHT auf)
+      - 'capturing' + GTA/Screen/GrandRP aktiv -> sofort 'recording' (<1 Sek. Reaktionszeit!)
+      - 'capturing' + fremdes Fenster (ohne GTA) -> 'wrong_app'
     """
-    # 1. Eindeutigster Beweis für echte Vollaufnahme: aktiv wachsende/geschriebene Video-Datei auf der Platte
-    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
-    if disk_rec:
-        return "recording", disk_msg, ""
-
     appdata = os.environ.get("APPDATA", "")
     log_path = os.path.join(appdata, "Medal", ".logs", "recorder-management.log")
     last_state = ""
     if appdata and os.path.isfile(log_path):
-        tail = _read_file_tail_text(log_path, max_bytes=48000)
+        tail = _read_file_tail_text(log_path, max_bytes=12000)
         if "NEW LOGS STARTING" in tail:
             tail = tail.rsplit("NEW LOGS STARTING", 1)[-1]
         matches = re.findall(r"recorder state:\s*[a-zA-Z0-9_]+\s*->\s*([a-zA-Z0-9_]+)", tail, re.IGNORECASE)
         if matches:
             last_state = matches[-1].lower()
 
-    has_rpc, rpc_active, rpc_mode, rpc_app = _get_medal_rpc_captured_app()
-
-    # Wenn recorder-management.log eindeutig NICHT 'capturing' ist -> idle!
+    # Wenn recorder-management.log eindeutig NICHT 'capturing' ist -> sofort idle!
     if last_state and last_state != "capturing":
         return "idle", f"Medal offen, nimmt NICHT auf ({last_state})", ""
 
-    # Wenn RPC eindeutig 'Clearing activity' als letztes meldet -> idle!
-    if has_rpc and not rpc_active:
+    has_rpc, rpc_active, rpc_mode, rpc_app = _get_medal_rpc_captured_app()
+
+    # Wenn RPC eindeutig 'Clearing activity' als letztes meldet und log nicht capturing -> idle!
+    if has_rpc and not rpc_active and last_state != "capturing":
         return "idle", "Medal offen, nimmt aktuell kein Spiel auf", ""
 
-    if last_state == "capturing" or (has_rpc and rpc_active):
+    if last_state == "capturing":
         gta_running = is_gta_game_running()
-
         if has_rpc and rpc_active and rpc_app:
             low_app = rpc_app.lower()
             is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
+            if is_gta_or_screen or gta_running:
+                return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
+            return "wrong_app", f"Medal hängt an '{rpc_app}' – NICHT GTA/GrandRP!", rpc_app
 
-            # Explizites 'Recording ...' = echte Full-Session-Aufnahme!
-            if rpc_mode == "recording":
-                if is_gta_or_screen or gta_running:
-                    return "recording", f"Medal Vollaufnahme aktiv ({rpc_app})", rpc_app
-                return "wrong_app", f"Medal nimmt '{rpc_app}' auf – NICHT GTA/GrandRP!", rpc_app
+        if gta_running:
+            return "recording", "Medal nimmt aktiv auf (capturing)", "GrandRP / GTA"
+        return "standby", "Medal bereit (wartet auf GrandRP)", ""
 
-            # 'Clipping ...' = nur passiver Clip-Buffer (Instant Replay), NICHT als aktive Vollaufnahme lügen!
-            if not is_gta_or_screen and not gta_running:
-                return "wrong_app", f"Medal hängt an '{rpc_app}' – NICHT GTA/GrandRP!", rpc_app
-            return "standby", f"Medal bereit (Clip-Buffer: {rpc_app})", rpc_app
-
-        # Kein RPC-Text vorhanden -> ohne wachsende MP4-Datei nur als Standby/Bereit melden!
-        return "standby", "Medal bereit (Standby / Clip-Buffer)", ""
-
+    # Fallback falls recorder-management.log nicht existiert
+    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
+    if disk_rec:
+        return "recording", disk_msg, ""
     return "idle", "Medal offen, nimmt aktuell NICHT auf", ""
 
 

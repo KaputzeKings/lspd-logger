@@ -37,7 +37,7 @@ from bodycam_requests import (
     find_grandrp_launcher_exe, create_grandrp_combo_desktop_shortcut
 )
 
-CURRENT_VERSION = "1.5.9"
+CURRENT_VERSION = "1.6.0"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -3393,6 +3393,7 @@ def main():
         bodycam_controller=bodycam_controller
     )
     overlay.calc_overlay = calc_overlay
+    bodycam_rec_hud.sessionAutoEnded.connect(calc_overlay.refresh_bodycam_gallery)
 
     def _update_pending_req_badge():
         try:

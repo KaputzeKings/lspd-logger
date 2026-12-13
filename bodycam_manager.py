@@ -878,14 +878,62 @@ class BodycamGalleryStore:
             self._save_session_unlocked()
             return dict(self._session)
 
-    def end_shift_session(self):
+    def end_shift_session(self, ended_epoch=None):
         with self._lock:
-            now = datetime.datetime.now()
+            ep = float(ended_epoch) if ended_epoch is not None else time.time()
+            s_ep = float(self._session.get("started_epoch", 0.0) or 0.0)
+            if s_ep > 0 and ep < s_ep:
+                ep = s_ep
+            dt = datetime.datetime.fromtimestamp(ep)
             self._session["active"] = False
-            self._session["ended_at"] = now.isoformat(timespec="seconds")
-            self._session["ended_epoch"] = time.time()
+            self._session["ended_at"] = dt.isoformat(timespec="seconds")
+            self._session["ended_epoch"] = ep
             self._save_session_unlocked()
             return dict(self._session)
+
+    def _cleanup_stale_session_unlocked(self):
+        """
+        Verhindert '22-Stunden-Geisteraufnahmen':
+        Wenn beim Start eine alte Session noch als 'active' gespeichert ist,
+        während GrandRP/GTA gar nicht läuft (oder die Session > 10 Std. alt ist),
+        wird sie automatisch sauber beendet.
+        """
+        if not self._session.get("active", False):
+            return
+        started_ep = float(self._session.get("started_epoch", 0.0) or 0.0)
+        now_ep = time.time()
+        age_sec = (now_ep - started_ep) if started_ep > 0 else 999999
+
+        gta_running = False
+        try:
+            from bodycam_requests import is_gta_game_running
+            gta_running = is_gta_game_running()
+        except Exception:
+            gta_running = False
+
+        if (not gta_running) or (age_sec > 10 * 3600):
+            # Sinnvollen Endzeitpunkt aus letztem Screenshot/Marker dieser Schicht bestimmen
+            sid = self._session.get("session_id", "")
+            last_ep = started_ep
+            if sid:
+                for e in self._entries:
+                    if e.get("session_id") == sid:
+                        try:
+                            e_ep = datetime.datetime.fromisoformat(e.get("timestamp", "")).timestamp()
+                            if e_ep > last_ep:
+                                last_ep = e_ep
+                        except Exception:
+                            pass
+                for m in self._session.get("markers", []):
+                    off = int(m.get("offset_sec", 0) or 0)
+                    if started_ep + off > last_ep:
+                        last_ep = started_ep + off
+            end_ep = last_ep if last_ep > started_ep else min(now_ep, started_ep + 60 if started_ep > 0 else now_ep)
+            dt = datetime.datetime.fromtimestamp(end_ep)
+            self._session["active"] = False
+            self._session["ended_at"] = dt.isoformat(timespec="seconds")
+            self._session["ended_epoch"] = end_ep
+            self._save_session_unlocked()
 
     def get_shift_state(self):
         with self._lock:
@@ -999,6 +1047,7 @@ class BodycamGalleryStore:
             self._load_session_unlocked()
             self._load_shifts_unlocked()
             self._sync_disk_unlocked()
+            self._cleanup_stale_session_unlocked()
             return list(self._entries)
 
     def _save_unlocked(self):

@@ -1,12 +1,22 @@
-# 👮‍♂️ LSPD Log Assistent (v1.5.9)
+# 👮‍♂️ LSPD Log Assistent (v1.6.0)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.5.9)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.6.0)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD (nur bei offenem GrandRP), Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD (nur bei offenem GrandRP + Auto-Stopp bei Spielende), Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.6.0
+
+* **Auto-Stopp bei Spielende (kein 22-Stunden-Geister-Timer mehr!):**
+  * Sobald du **GrandRP / GTA V schließt**, beendet der LSPD Log Assistent deine laufende Bodycam-Schicht nach **8 Sekunden** vollautomatisch und setzt den REC-Timer sauber zurück.
+  * Zusätzlich bereinigt die App beim Start automatisch liegengebliebene Sessions vom Vortag, sodass niemals eine falsche „22 Stunden“-Aufnahme angezeigt wird.
+* **Blitzschnelle Medal-/OBS-Erkennung (≤ 1 Sekunde Reaktionszeit):**
+  * Prüft `recorder-management.log` und `discord-rpc.log` jetzt jede Sekunde direkt (<1 ms ohne langsames Ordner-Walken) — sobald du in Medal die Aufnahme startest oder stoppst, reagiert das Live-HUD innerhalb von **1 Sekunde**!
 
 ---
 
