@@ -330,11 +330,18 @@ class BodycamRecHUD(QWidget):
                 elapsed_sec = int(st.get("elapsed_sec", 0) or 0)
                 if (now_t - self._gta_closed_since >= 8.0) or (elapsed_sec > 10 * 3600):
                     self.controller.log("[Bodycam Auto-Stop] GrandRP / GTA V geschlossen -> Bodycam-Schicht automatisch beendet.")
+                    self.controller.reset_manual_rec_state()
                     self.controller.store.end_shift_session()
                     self._gta_closed_since = 0.0
                     active = False
                     st = self.controller.store.get_shift_state()
                     self.sessionAutoEnded.emit()
+            elif getattr(self.controller, "manual_rec_active", False):
+                if self._gta_closed_since <= 0.0:
+                    self._gta_closed_since = now_t
+                if now_t - self._gta_closed_since >= 8.0:
+                    self.controller.reset_manual_rec_state()
+                    self._gta_closed_since = 0.0
 
         warning = (not active) and (now_t < self._warn_until)
 
@@ -365,7 +372,8 @@ class BodycamRecHUD(QWidget):
         p_state = self._last_rec_probe_info.get("state", "unknown")
         p_prog = self._last_rec_probe_info.get("program_label", "Aufnahme")
         p_app = self._last_rec_probe_info.get("captured_app", "")
-        is_ext_recording = (p_state == "recording")
+        manual_rec_on = bool(getattr(self.controller, "manual_rec_active", False))
+        is_ext_recording = (p_state == "recording") or manual_rec_on
 
         if mode == "active_only" and not active and not is_ext_recording and not warning:
             if self.isVisible():
@@ -447,7 +455,11 @@ class BodycamRecHUD(QWidget):
             """)
             self.main_lbl.setText(f"{p_prog.upper()} REC")
             self.main_lbl.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 800; letter-spacing: 0.4px; background: transparent; border: none;")
-            self.timer_lbl.setText(f"· Makros: {hk_start}")
+            if manual_rec_on and getattr(self.controller, "manual_rec_started_epoch", 0.0) > 0:
+                m_dur = format_duration_hms(int(now_t - self.controller.manual_rec_started_epoch))
+                self.timer_lbl.setText(f"{m_dur} · Makros: {hk_start}")
+            else:
+                self.timer_lbl.setText(f"· Makros: {hk_start}")
             self.timer_lbl.setStyleSheet("color: #a1a1aa; font-size: 10px; font-weight: 600; background: transparent; border: none;")
             self.timer_lbl.setVisible(True)
             self.extra_lbl.setVisible(False)
@@ -1626,7 +1638,7 @@ class BodycamTabWidget(QWidget):
                 video_dir=bcfg_tmp.get("video_dir", "")
             ) if bcfg_tmp.get("check_recorder_running", True) else {"state": "disabled"}
 
-            if rec_tmp.get("state") == "recording":
+            if rec_tmp.get("state") == "recording" or getattr(self.controller, "manual_rec_active", False):
                 self.status_pill.setText("● AUFNAHME LÄUFT")
                 self.status_pill.setStyleSheet("""
                     background-color: rgba(75, 212, 163, 0.14);
@@ -1638,7 +1650,8 @@ class BodycamTabWidget(QWidget):
                     font-weight: 800;
                 """)
                 hk_s = format_hotkey_display(bcfg_tmp.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
-                self.status_sub.setText(f"{rec_tmp.get('detail', 'Aufnahme aktiv')} · Dienstbeginn-Makros: {hk_s}")
+                det = "Aufnahme über Aufnahme-Taste gestartet" if getattr(self.controller, "manual_rec_active", False) else rec_tmp.get('detail', 'Aufnahme aktiv')
+                self.status_sub.setText(f"{det} · Dienstbeginn-Makros: {hk_s}")
             else:
                 self.status_pill.setText("● BODYCAM INAKTIV")
                 self.status_pill.setStyleSheet("""

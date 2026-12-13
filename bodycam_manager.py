@@ -1294,6 +1294,30 @@ class BodycamController:
         self.log = logger or (lambda msg: print(msg))
         self.play_beep = beep_fn or (lambda freq=1000, dur=120: None)
         self._exec_lock = threading.Lock()
+        self.manual_rec_active = False
+        self.manual_rec_started_epoch = 0.0
+        self._suppress_rec_hk_until = 0.0
+
+    def on_user_pressed_record_hotkey(self):
+        """
+        Passiver Sync: Wird ausgelöst, wenn der Nutzer direkt seine Aufnahme-Taste
+        (z. B. END für Medal 'Lange Aufzeichnung' oder F9 für OBS) drückt.
+        Ignoriert eigene synthetische Tastendrücke von ALT+1 / ALT+3.
+        """
+        if time.time() < self._suppress_rec_hk_until:
+            return False
+        self.manual_rec_active = not self.manual_rec_active
+        if self.manual_rec_active:
+            self.manual_rec_started_epoch = time.time()
+            self.log("[Bodycam] Aufnahme-Taste erkannt -> Aufnahme AKTIV (sofort synchronisiert)")
+        else:
+            self.manual_rec_started_epoch = 0.0
+            self.log("[Bodycam] Aufnahme-Taste erkannt -> Aufnahme GESTOPPT")
+        return True
+
+    def reset_manual_rec_state(self):
+        self.manual_rec_active = False
+        self.manual_rec_started_epoch = 0.0
 
     def get_bodycam_cfg(self):
         root_cfg = self.get_config() or {}
@@ -1332,13 +1356,18 @@ class BodycamController:
                 rec_stopped = False
                 recorder_missing_warn = ""
 
-                # Bei Dienstbeginn: Aufnahme-Hotkey (falls konfiguriert) zuerst ausführen, dann ECHTEN Aufnahmestatus prüfen!
+                # Bei Dienstbeginn: Aufnahme-Hotkey (falls konfiguriert & noch nicht manuell gestartet) ausführen
                 if action_key == "dienstbeginn":
-                    if auto_rec and not was_active:
+                    if auto_rec and not was_active and not self.manual_rec_active:
                         self.log(f"[Bodycam] Starte Dienst-Aufnahme via Hotkey '{rec_hk}'")
+                        self._suppress_rec_hk_until = time.time() + 1.2
                         send_hotkey_combo(rec_hk)
+                        self.manual_rec_active = True
+                        self.manual_rec_started_epoch = time.time()
                         rec_started = True
                         time.sleep(0.55)
+                    elif auto_rec and self.manual_rec_active:
+                        self.log("[Bodycam] Aufnahme läuft bereits (manuell gestartet) – überspringe doppeltes Auslösen der Aufnahme-Taste.")
 
                     if bool(bcfg.get("check_recorder_running", True)):
                         try:
@@ -1410,11 +1439,13 @@ class BodycamController:
 
                 # Bei Dienstende: NACH Makro & Screenshot die Aufnahme sauber beenden + Schicht schließen
                 if action_key == "dienstende":
-                    if auto_rec and was_active:
+                    if auto_rec and (was_active or self.manual_rec_active):
                         time.sleep(0.8)
                         self.log(f"[Bodycam] Beende Dienst-Aufnahme via Hotkey '{rec_hk}'")
+                        self._suppress_rec_hk_until = time.time() + 1.2
                         send_hotkey_combo(rec_hk)
                         rec_stopped = True
+                    self.reset_manual_rec_state()
                     self.store.end_shift_session()
                     if on_status_changed:
                         on_status_changed()

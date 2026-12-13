@@ -37,7 +37,7 @@ from bodycam_requests import (
     find_grandrp_launcher_exe, create_grandrp_combo_desktop_shortcut
 )
 
-CURRENT_VERSION = "1.6.0"
+CURRENT_VERSION = "1.6.1"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1063,6 +1063,7 @@ class OverlaySignal(QObject):
     bodycam_hide_toast = Signal()
     bodycam_gallery_updated = Signal()
     bodycam_status_changed = Signal()
+    bodycam_record_hotkey_toggled = Signal()
     bodycam_log_marker = Signal(str)
     bodycam_request_detected = Signal(dict)
     bodycam_qt_capture = Signal(str, object)
@@ -2052,7 +2053,7 @@ class SetupDialog(QDialog):
 
         rec_hk_row = QHBoxLayout()
         rec_hk_row.setSpacing(10)
-        rec_hk_lbl = QLabel("<span style='color:#ef4444;'>●</span> Aufnahme-Taste (OBS / ShadowPlay / Medal):")
+        rec_hk_lbl = QLabel("<span style='color:#ef4444;'>●</span> Aufnahme-Taste (z. B. END für Medal „Lange Aufzeichnung“ / OBS):")
         self.bc_record_hotkey_btn = HotkeyRecorderButton(bcfg.get("record_hotkey", ""))
         rec_hk_row.addWidget(rec_hk_lbl, 1)
         rec_hk_row.addWidget(self.bc_record_hotkey_btn)
@@ -3298,8 +3299,17 @@ def start_keyboard_listener():
             if not _BODYCAM_HOTKEYS_PAUSED:
                 bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
                 if bcfg.get("enabled", True):
-                    matched_bc = tracker.on_press(key, bcfg.get("hotkeys", {}))
-                    if matched_bc == "open_gallery":
+                    all_bc_bindings = dict(bcfg.get("hotkeys", {}))
+                    rec_hk = bcfg.get("record_hotkey", "").strip()
+                    if rec_hk:
+                        all_bc_bindings["_record_hotkey"] = rec_hk
+                    matched_bc = tracker.on_press(key, all_bc_bindings)
+                    if matched_bc == "_record_hotkey":
+                        if not bcfg.get("only_when_gta_running", True) or is_gta_game_running():
+                            overlay_signal.bodycam_record_hotkey_toggled.emit()
+                        # Nicht returnen falls andere Listener die Taste brauchen – Medal bekommt sie sowieso!
+                        return
+                    elif matched_bc == "open_gallery":
                         log("[Keyboard] Bodycam-Galerie Hotkey erkannt")
                         overlay_signal.toggle_bodycam_gallery.emit()
                         return
@@ -3492,6 +3502,16 @@ def main():
             log(f"[Bodycam REC HUD Error] {e}")
 
     overlay_signal.bodycam_status_changed.connect(handle_bodycam_status_changed)
+
+    def handle_bodycam_record_hotkey_toggled():
+        try:
+            if bodycam_controller.on_user_pressed_record_hotkey():
+                bodycam_rec_hud.refresh_state(force_probe=True)
+                calc_overlay.refresh_bodycam_gallery()
+        except Exception as e:
+            log(f"[Bodycam Rec Hotkey Sync Error] {e}")
+
+    overlay_signal.bodycam_record_hotkey_toggled.connect(handle_bodycam_record_hotkey_toggled)
 
     _last_inactive_warn = {"t": 0.0}
 

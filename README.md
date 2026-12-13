@@ -1,12 +1,23 @@
-# 👮‍♂️ LSPD Log Assistent (v1.6.0)
+# 👮‍♂️ LSPD Log Assistent (v1.6.1)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.6.0)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.6.1)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
 
 Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD (nur bei offenem GrandRP + Auto-Stopp bei Spielende), Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+
+---
+
+## 🚀 Neu in Version 1.6.1
+
+* **Kein falsches „MEDAL REC“ mehr bei „Clipt jetzt: GTA V“ (15m Clip-Buffer):**
+  * Medals normaler Clip-Buffer (`Clipt jetzt: GTA V`) wird jetzt sauber als **`BEREIT (Standby)`** behandelt — das HUD zeigt ehrlich **`● BODYCAM AUS · ALT+1`** statt fälschlich `MEDAL REC`, solange keine echte **Lange Aufzeichnung** läuft.
+* **Sofort-Erkennung (< 0,05 Sek.) für Medal „Lange Aufzeichnung“ (z. B. Taste `END`):**
+  * Trage unter *Einstellungen → Bodycam & Makros* deine Aufnahme-Taste (z. B. **`END`** für Medal *Lange Aufzeichnung* oder `F9` für OBS) ein:
+    * Drückst du **`END`** direkt selbst, erkennt LSPD Logger das passiv in **Millisekunden** und schaltet sofort auf **`● MEDAL REC 00:00:01 · Makros: ALT+1`** (beim zweiten Drücken sofort wieder aus).
+    * **Doppel-Toggle-Schutz:** Hast du `END` schon manuell gedrückt und schickst danach mit **`ALT + 1`** deine Dienstbeginn-Makros ab, drückt die App `END` **nicht** versehentlich ein zweites Mal!
 
 ---
 

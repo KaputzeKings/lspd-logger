@@ -216,12 +216,21 @@ def _get_medal_rpc_captured_app():
 
 def _check_medal_recording_state(video_dir=""):
     """
-    Blitzschneller (<1 ms) Live-Check für Medal:
-    Liest die letzten 12 KB von recorder-management.log & discord-rpc.log:
-      - 'ready'/'running'/'inactive' -> sofort 'idle' (nimmt NICHT auf)
-      - 'capturing' + GTA/Screen/GrandRP aktiv -> sofort 'recording' (<1 Sek. Reaktionszeit!)
-      - 'capturing' + fremdes Fenster (ohne GTA) -> 'wrong_app'
+    Prüft den Medal-Status OHNE falsches 'MEDAL REC' beim passiven 'Clipt jetzt' (15m Clip-Buffer)!
+    In Medal bedeutet 'capturing' im Log bereits den normalen Clip-Buffer ('Clipt jetzt: GTA V'),
+    NICHT unbedingt eine gestartete 'Lange Aufzeichnung' (z. B. Taste END).
+    Daher gilt:
+      - Aktiv wachsende/geschriebene Video-Datei auf der Platte -> 'recording'
+      - Medal 'capturing' (Clipt jetzt) -> 'standby' (Medal bereit, KEIN falsches MEDAL REC!)
+      - Medal 'ready'/'running'/'inactive' -> 'idle'
+    (Für sofortige <0.1s Erkennung der 'Langen Aufzeichnung' wird zusätzlich die konfigurierte
+    Aufnahme-Taste wie END passiv mitgetrackt!)
     """
+    # 1. Echte aktiv wachsende Video-Datei (falls direkt auf Platte geschrieben wird)
+    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
+    if disk_rec:
+        return "recording", disk_msg, ""
+
     appdata = os.environ.get("APPDATA", "")
     log_path = os.path.join(appdata, "Medal", ".logs", "recorder-management.log")
     last_state = ""
@@ -233,15 +242,13 @@ def _check_medal_recording_state(video_dir=""):
         if matches:
             last_state = matches[-1].lower()
 
-    # Wenn recorder-management.log eindeutig NICHT 'capturing' ist -> sofort idle!
     if last_state and last_state != "capturing":
-        return "idle", f"Medal offen, nimmt NICHT auf ({last_state})", ""
+        return "idle", f"Medal offen ({last_state})", ""
 
     has_rpc, rpc_active, rpc_mode, rpc_app = _get_medal_rpc_captured_app()
 
-    # Wenn RPC eindeutig 'Clearing activity' als letztes meldet und log nicht capturing -> idle!
     if has_rpc and not rpc_active and last_state != "capturing":
-        return "idle", "Medal offen, nimmt aktuell kein Spiel auf", ""
+        return "idle", "Medal offen, kein Spiel aktiv", ""
 
     if last_state == "capturing":
         gta_running = is_gta_game_running()
@@ -249,17 +256,10 @@ def _check_medal_recording_state(video_dir=""):
             low_app = rpc_app.lower()
             is_gta_or_screen = any(kw in low_app for kw in GTA_CAPTURE_KEYWORDS)
             if is_gta_or_screen or gta_running:
-                return "recording", f"Medal nimmt aktiv auf ({rpc_app})", rpc_app
+                return "standby", f"Medal bereit (Clipt jetzt: {rpc_app})", rpc_app
             return "wrong_app", f"Medal hängt an '{rpc_app}' – NICHT GTA/GrandRP!", rpc_app
+        return "standby", "Medal bereit (Clip-Buffer aktiv)", ""
 
-        if gta_running:
-            return "recording", "Medal nimmt aktiv auf (capturing)", "GrandRP / GTA"
-        return "standby", "Medal bereit (wartet auf GrandRP)", ""
-
-    # Fallback falls recorder-management.log nicht existiert
-    disk_rec, disk_msg = _check_active_disk_recording(video_dir)
-    if disk_rec:
-        return "recording", disk_msg, ""
     return "idle", "Medal offen, nimmt aktuell NICHT auf", ""
 
 
