@@ -9,5 +9,6 @@ temp/
 config.json
 logger_state.json
 midnight_state.json
+gov_shift_state.json
 bodycam_screenshots/
 *.zip

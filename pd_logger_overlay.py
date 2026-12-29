@@ -36,8 +36,15 @@ from bodycam_requests import (
     is_gta_game_running, is_windows_autostart_enabled, set_windows_autostart,
     find_grandrp_launcher_exe, create_grandrp_combo_desktop_shortcut
 )
+from gov_manager import (
+    GovShiftStore, GOV_DEFAULT_ACTIVITIES, GOV_ACTIVITY_COLORS,
+    get_default_gov_config, merge_gov_config, format_gov_start_message,
+    format_gov_end_message, format_gov_activity_message, format_gov_duration,
+    format_gov_activities, extract_discord_message_id, edit_discord_message
+)
+from font_manager import load_bundled_fonts, get_verified_ui_fonts, format_qss_font_family
 
-CURRENT_VERSION = "1.6.1"
+CURRENT_VERSION = "1.7.0"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -117,11 +124,25 @@ def init_custom_fonts(app=None):
             loaded = True
         else:
             log(f"[Font] Fehler beim Laden von Inter: {font_path}")
+    try:
+        load_bundled_fonts(logger=log)
+    except Exception as e:
+        log(f"[Font] Bundled Fonts Hinweis: {e}")
+    default_fam = "Inter" if loaded else "Segoe UI Variable Text"
     if app:
-        font = QFont("Inter" if loaded else "Segoe UI Variable Text", 10)
+        cfg_fam = default_fam
+        try:
+            cfg = globals().get("CONFIG", {})
+            if isinstance(cfg, dict):
+                cand = str(cfg.get("hud", {}).get("font_family", "")).strip()
+                if cand:
+                    cfg_fam = cand
+        except Exception:
+            pass
+        font = QFont(cfg_fam, 10)
         font.setStyleStrategy(QFont.PreferAntialias)
         app.setFont(font)
-    return "Inter" if loaded else "Segoe UI Variable Text"
+    return default_fam
 
 
 def adjust_color(hex_color, factor):
@@ -285,9 +306,11 @@ def get_default_watch_dir():
 
 def get_default_config():
     return {
+        "org_mode": "LSPD",
         "user_badge": "317108",
         "forum_channel_id": "1551241898340122756",
         "thread_id": "",
+        "gov": get_default_gov_config(),
         "watch_dir": get_default_watch_dir(),
         "discord_token": "",
         "update_url": "",
@@ -341,6 +364,9 @@ def load_config():
                 if "counter_overrides" in loaded and isinstance(loaded["counter_overrides"], dict):
                     config["counter_overrides"] = loaded["counter_overrides"]
                 config["bodycam"] = merge_bodycam_config(loaded.get("bodycam"))
+                config["gov"] = merge_gov_config(loaded.get("gov"))
+                raw_mode = str(loaded.get("org_mode", "LSPD")).upper()
+                config["org_mode"] = "GOV" if raw_mode == "GOV" else "LSPD"
                 if "discord_token" in loaded:
                     config["discord_token"] = str(loaded["discord_token"]).strip()
         except Exception as e:
@@ -348,6 +374,11 @@ def load_config():
     else:
         save_config(config)
     return config
+
+
+def is_gov_mode(cfg=None):
+    c = cfg if isinstance(cfg, dict) else CONFIG
+    return str(c.get("org_mode", "LSPD")).upper() == "GOV"
 
 def format_log_title_for_discord(cat_key, base_title, num, config=None):
     cfg = config or CONFIG
@@ -379,15 +410,18 @@ def format_log_title_for_discord(cat_key, base_title, num, config=None):
 
     return text
 
-def delete_last_discord_log(token=None, thread_id=None):
+def delete_last_discord_log(token=None, thread_id=None, return_msg_id=False):
+    def _ret(ok, msg, mid=""):
+        return (ok, msg, mid) if return_msg_id else (ok, msg)
+
     if not token:
         token = get_discord_token()
     if not token:
-        return False, "Kein Discord Token gefunden"
+        return _ret(False, "Kein Discord Token gefunden")
     if not thread_id:
         thread_id = get_active_thread_id(token)
     if not thread_id:
-        return False, "Kein Forum-Thread gefunden"
+        return _ret(False, "Kein Forum-Thread gefunden")
 
     headers = {"Authorization": token}
     try:
@@ -400,7 +434,7 @@ def delete_last_discord_log(token=None, thread_id=None):
     try:
         res = requests.get(url, headers=headers, timeout=8)
         if res.status_code != 200:
-            return False, f"Fehler {res.status_code} beim Abrufen der Nachrichten"
+            return _ret(False, f"Fehler {res.status_code} beim Abrufen der Nachrichten")
         
         msgs = res.json()
         target_msg = None
@@ -416,7 +450,7 @@ def delete_last_discord_log(token=None, thread_id=None):
                 break
 
         if not target_msg:
-            return False, "Kein eigener Log-Post im Thread gefunden"
+            return _ret(False, "Kein eigener Log-Post im Thread gefunden")
 
         msg_id = target_msg.get("id")
         content_preview = target_msg.get("content", "Log-Eintrag")
@@ -424,11 +458,11 @@ def delete_last_discord_log(token=None, thread_id=None):
         del_res = requests.delete(del_url, headers=headers, timeout=8)
         
         if del_res.status_code in (200, 204):
-            return True, content_preview
+            return _ret(True, content_preview, str(msg_id or ""))
         else:
-            return False, f"Discord API Fehler {del_res.status_code}"
+            return _ret(False, f"Discord API Fehler {del_res.status_code}")
     except Exception as e:
-        return False, str(e)
+        return _ret(False, str(e))
 
 def save_config(config):
     try:
@@ -615,26 +649,47 @@ def get_my_discord_user(token):
         pass
     return None
 
-_cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1}
+_cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1, "mode": "LSPD", "forum": ""}
 
-def get_active_thread_id(token, badge=None, thread_override=None, force_refresh=False):
+def get_active_thread_id(token, badge=None, thread_override=None, force_refresh=False, org_mode=None, forum_override=None):
+    mode = "GOV" if str(org_mode or CONFIG.get("org_mode", "LSPD")).upper() == "GOV" else "LSPD"
+    gov_cfg = merge_gov_config(CONFIG.get("gov"))
+
     if thread_override and str(thread_override).strip():
         return extract_thread_id(thread_override)
-    manual_thread = CONFIG.get("thread_id", "").strip()
-    if manual_thread:
-        return extract_thread_id(manual_thread)
 
-    badge = str(badge or CONFIG.get("user_badge", "")).strip()
+    if mode == "GOV":
+        manual_thread = gov_cfg.get("thread_id", "").strip()
+        if manual_thread:
+            return extract_thread_id(manual_thread)
+        badge = str(badge or gov_cfg.get("user_badge") or CONFIG.get("user_badge", "")).strip()
+        forum_channel = extract_thread_id(forum_override or gov_cfg.get("forum_channel_id", ""))
+        if not forum_channel:
+            return None
+    else:
+        manual_thread = CONFIG.get("thread_id", "").strip()
+        if manual_thread:
+            return extract_thread_id(manual_thread)
+        badge = str(badge or CONFIG.get("user_badge", "")).strip()
+        forum_channel = extract_thread_id(forum_override or CONFIG.get("forum_channel_id", "1551241898340122756"))
+        if not forum_channel:
+            return None
+
     clean_badge = re.sub(r'[^0-9]', '', badge)
     user_info = get_my_discord_user(token)
     my_id = user_info["id"] if user_info else None
 
     now = time.time()
-    if not force_refresh and _cached_thread_info["id"] and _cached_thread_info["badge"] == badge:
+    if (
+        not force_refresh
+        and _cached_thread_info["id"]
+        and _cached_thread_info["badge"] == badge
+        and _cached_thread_info.get("mode") == mode
+        and _cached_thread_info.get("forum") == forum_channel
+    ):
         if now - _cached_thread_info["time"] < 45:
             return _cached_thread_info["id"]
 
-    forum_channel = CONFIG.get("forum_channel_id", "1551241898340122756").strip()
     headers = {'Authorization': token}
     candidates = {}
 
@@ -702,9 +757,16 @@ def get_active_thread_id(token, badge=None, thread_override=None, force_refresh=
         _cached_thread_info["badge"] = badge
         _cached_thread_info["name"] = chosen.get('name', '')
         _cached_thread_info["kw"] = kw
+        _cached_thread_info["mode"] = mode
+        _cached_thread_info["forum"] = forum_channel
         return chosen['id']
 
-    if _cached_thread_info["id"] and _cached_thread_info["badge"] == badge:
+    if (
+        _cached_thread_info["id"]
+        and _cached_thread_info["badge"] == badge
+        and _cached_thread_info.get("mode") == mode
+        and _cached_thread_info.get("forum") == forum_channel
+    ):
         return _cached_thread_info["id"]
 
     return None
@@ -1067,6 +1129,8 @@ class OverlaySignal(QObject):
     bodycam_log_marker = Signal(str)
     bodycam_request_detected = Signal(dict)
     bodycam_qt_capture = Signal(str, object)
+    overlay_notify = Signal(str, int)
+    gov_shift_updated = Signal()
 
 overlay_signal = OverlaySignal()
 
@@ -1495,11 +1559,11 @@ class SetupDialog(QDialog):
 
         # Header Title (Pure Monochrome)
         title_bar = QHBoxLayout()
-        title_lbl = QLabel(
+        self.title_lbl = QLabel(
             "<span style='color: #ffffff; font-size: 14px;'><b>LSPD</b> <span style='font-weight: 500; color: #a1a1aa;'>Einstellungen</span></span> "
             "<span style='color: #52525b; font-size: 11px; font-weight: normal;'>• Velvet Obsidian</span>"
         )
-        title_bar.addWidget(title_lbl)
+        title_bar.addWidget(self.title_lbl)
         title_bar.addStretch()
         version_lbl = QLabel(f"<span style='color: #888888; font-size: 10px; font-weight: bold;'>v{CURRENT_VERSION}</span>")
         title_bar.addWidget(version_lbl)
@@ -1508,26 +1572,53 @@ class SetupDialog(QDialog):
         self.tabs = QTabWidget()
 
         # ==================== TAB 1: Dienst & Discord ====================
+        tab_service_scroll = QScrollArea()
+        tab_service_scroll.setWidgetResizable(True)
+        tab_service_scroll.setFrameShape(QFrame.NoFrame)
+        tab_service_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         tab_service = QWidget()
+        tab_service.setStyleSheet("background: transparent;")
         l_serv = QVBoxLayout(tab_service)
         l_serv.setContentsMargins(12, 12, 12, 12)
         l_serv.setSpacing(10)
 
+        # Card 0: Organisations-Modus (LSPD / GOV)
+        c0, c0_lay = self._create_card("Organisations-Modus (LSPD / GOV)", "Wechsel zwischen Polizei & Regierung")
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(10)
+        mode_row.addWidget(QLabel("Aktiver Modus:"))
+        self.org_mode_combo = QComboBox()
+        self.org_mode_combo.addItem("LSPD – Polizei (Bußgeld, TOW, Rechte & LSPD-Logs)", "LSPD")
+        self.org_mode_combo.addItem("GOV – Regierung (Schicht-Logs START/ENDE & Aktivitäten, ohne Strafenkatalog/Rechte)", "GOV")
+        cur_org = "GOV" if is_gov_mode() else "LSPD"
+        for i in range(self.org_mode_combo.count()):
+            if self.org_mode_combo.itemData(i) == cur_org:
+                self.org_mode_combo.setCurrentIndex(i)
+                break
+        self.org_mode_combo.currentIndexChanged.connect(self._on_org_mode_ui_changed)
+        mode_row.addWidget(self.org_mode_combo, 1)
+        c0_lay.addLayout(mode_row)
+        self.org_mode_hint = QLabel("")
+        self.org_mode_hint.setObjectName("hintLabel")
+        self.org_mode_hint.setWordWrap(True)
+        c0_lay.addWidget(self.org_mode_hint)
+        l_serv.addWidget(c0)
+
         # Card 1: Beamten-Profil
-        c1, c1_lay = self._create_card("Beamten-Profil & Dienstnummer", "Wichtig für Protokolle")
+        c1, c1_lay = self._create_card("Beamten-Profil & Dienstnummer", "Wichtig für Protokolle & Logbuch-Suche")
         c1_lay.addWidget(QLabel("Reisepassnummer / Badge-ID:"))
         self.badge_input = QLineEdit()
         self.badge_input.setPlaceholderText("z. B. 317595")
         self.badge_input.setText(str(CONFIG.get("user_badge", "")))
         c1_lay.addWidget(self.badge_input)
-        h1 = QLabel("Wird für deine automatischen Arrest-Logs, Bußgeld-Akten und Funkmeldungen verwendet.")
+        h1 = QLabel("Wird für deine automatischen Logs, Thread-Erkennung und Bodycam-Anforderungen verwendet.")
         h1.setObjectName("hintLabel")
         c1_lay.addWidget(h1)
         l_serv.addWidget(c1)
 
         # Card 2: Screenshot Überwachung
         c2, c2_lay = self._create_card("Medal Screenshot-Ordner", "Lokale Überwachung")
-        c2_lay.addWidget(QLabel("Überwachter Ordner für Logs & Berechnungen:"))
+        c2_lay.addWidget(QLabel("Überwachter Ordner für Logs & Screenshots:"))
         dir_lay = QHBoxLayout()
         self.dir_input = QLineEdit()
         self.dir_input.setText(CONFIG.get("watch_dir", get_default_watch_dir()))
@@ -1541,21 +1632,70 @@ class SetupDialog(QDialog):
         c2_lay.addWidget(h2)
         l_serv.addWidget(c2)
 
-        # Card 3: Discord Forum & Logbuch-Synchronisation
-        c3, c3_lay = self._create_card("Discord Logbuch & Token", "Server-Synchronisation")
-        
-        c3_lay.addWidget(QLabel("Forum Thread-Link oder Thread-ID (Optional):"))
+        # Card 3: Discord Forum & Logbuch-Synchronisation (LSPD + eigener GOV Discord!)
+        c3, c3_lay = self._create_card("Discord Logbuch & Token", "Separate Server für LSPD & GOV")
+
+        # LSPD Discord Container
+        self.lspd_discord_box = QWidget()
+        self.lspd_discord_box.setStyleSheet("background: transparent;")
+        ld_lay = QVBoxLayout(self.lspd_discord_box)
+        ld_lay.setContentsMargins(0, 0, 0, 0)
+        ld_lay.setSpacing(6)
+        ld_lay.addWidget(QLabel("LSPD Forum Thread-Link oder Thread-ID (Optional):"))
         self.thread_input = QLineEdit()
-        self.thread_input.setPlaceholderText("Leer lassen für automatische Suche (oder Thread-Link / ID einfügen)")
+        self.thread_input.setPlaceholderText("Leer lassen für automatische LSPD KW-Suche (oder Thread-Link / ID einfügen)")
         self.thread_input.setText(CONFIG.get("thread_id", ""))
-        c3_lay.addWidget(self.thread_input)
-        
+        ld_lay.addWidget(self.thread_input)
         kw_hint = QLabel("<span style='color: #888888; font-size: 10px; font-weight: normal;'>"
-                         "<b>Automatisches Logbuch:</b> Wählt automatisch deinen Thread mit der <b>höchsten Kalenderwoche (KW)</b>. "
-                         "Falls dein Logbuch nicht gefunden wird: Klicke in Discord mit Rechtsklick auf deinen Thread ➔ <i>Link kopieren</i> und füge ihn einfach oben ein!</span>")
+                         "<b>Automatisches LSPD-Logbuch:</b> Wählt automatisch deinen Thread mit der <b>höchsten Kalenderwoche (KW)</b>. "
+                         "Alternativ: Rechtsklick in Discord auf deinen Thread ➔ <i>Link kopieren</i> und oben einfügen.</span>")
         kw_hint.setStyleSheet("border: none; margin-top: 2px;")
         kw_hint.setWordWrap(True)
-        c3_lay.addWidget(kw_hint)
+        ld_lay.addWidget(kw_hint)
+        c3_lay.addWidget(self.lspd_discord_box)
+
+        # GOV Discord Container (Eigener neuer Discord-Server!)
+        gov_cfg = merge_gov_config(CONFIG.get("gov"))
+        self.gov_discord_box = QWidget()
+        self.gov_discord_box.setStyleSheet("background: transparent;")
+        gd_lay = QVBoxLayout(self.gov_discord_box)
+        gd_lay.setContentsMargins(0, 0, 0, 0)
+        gd_lay.setSpacing(6)
+        gd_lay.addWidget(QLabel("<span style='color: #4bd4a3;'>●</span> GOV Logbuch Thread-Link oder Channel-ID (Neuer GOV-Discord):"))
+        self.gov_thread_input = QLineEdit()
+        self.gov_thread_input.setPlaceholderText("Discord-Link zu deinem GOV-Logbuch Thread oder Channel einfügen")
+        self.gov_thread_input.setText(gov_cfg.get("thread_id", ""))
+        gd_lay.addWidget(self.gov_thread_input)
+
+        gd_row2 = QHBoxLayout()
+        gd_row2.setSpacing(8)
+        gd_col_f = QVBoxLayout()
+        gd_col_f.setSpacing(3)
+        gd_col_f.addWidget(QLabel("GOV Forum-Channel-ID / Link (Optional für Auto-Suche):"))
+        self.gov_forum_input = QLineEdit()
+        self.gov_forum_input.setPlaceholderText("Optional: Link/ID des GOV-Forums")
+        self.gov_forum_input.setText(gov_cfg.get("forum_channel_id", ""))
+        gd_col_f.addWidget(self.gov_forum_input)
+        gd_row2.addLayout(gd_col_f, 2)
+
+        gd_col_b = QVBoxLayout()
+        gd_col_b.setSpacing(3)
+        gd_col_b.addWidget(QLabel("GOV Name / Badge (Optional):"))
+        self.gov_badge_input = QLineEdit()
+        self.gov_badge_input.setPlaceholderText("z. B. 62654 oder Name")
+        self.gov_badge_input.setText(gov_cfg.get("user_badge", ""))
+        gd_col_b.addWidget(self.gov_badge_input)
+        gd_row2.addLayout(gd_col_b, 1)
+        gd_lay.addLayout(gd_row2)
+
+        gov_hint = QLabel("<span style='color: #888888; font-size: 10px; font-weight: normal;'>"
+                          "<b>Neuer GOV-Discord:</b> Deine LSPD-Einstellungen bleiben getrennt gespeichert! "
+                          "Klicke im GOV-Discord mit Rechtsklick auf deinen Logbuch-Thread (oder Kanal) ➔ <i>Link kopieren</i> und füge ihn oben ein. "
+                          "Wenn du stattdessen das GOV-Forum angibst, sucht die App automatisch deinen neuesten Thread.</span>")
+        gov_hint.setStyleSheet("border: none; margin-top: 2px;")
+        gov_hint.setWordWrap(True)
+        gd_lay.addWidget(gov_hint)
+        c3_lay.addWidget(self.gov_discord_box)
 
         c3_lay.addWidget(QLabel("Discord-Token (Optional - nur falls automatische Erkennung fehlschlägt):"))
         self.token_input = QLineEdit()
@@ -1590,7 +1730,8 @@ class SetupDialog(QDialog):
         l_serv.addWidget(c3)
 
         l_serv.addStretch()
-        self.tabs.addTab(tab_service, "Dienst & Discord")
+        tab_service_scroll.setWidget(tab_service)
+        self.tabs.addTab(tab_service_scroll, "Dienst && Discord")
 
         # ==================== TAB 2: Log-Beschriftung & Stil ====================
         tab_formatting = QWidget()
@@ -1723,9 +1864,45 @@ class SetupDialog(QDialog):
         btn_reset_titles.clicked.connect(self._reset_titles_to_defaults)
         cf2_lay.addWidget(btn_reset_titles)
 
+        self.card_lspd_titles = cf2
         l_form.addWidget(cf2)
+
+        # Card 2b: GOV Schicht-Aktivitäten [3]-[7]
+        cf_gov, cf_gov_lay = self._create_card("GOV Schicht-Log & Aktivitäten [3]–[7]", "1 eigener Post pro Aktivität + automatisches START/ENDE-Update")
+        h_gov_act = QLabel(
+            "<b>Ablauf im GOV-Modus:</b> <b>[1] START</b> sendet dein Start-Foto mit Datum & Dienstbeginn. "
+            "Jede Aktivität <b>[3]–[7]</b> wird als <b>eigener Post</b> mit Foto gesendet & automatisch mitgezählt. "
+            "Bei <b>[2] ENDE</b> wird dein erster START-Post automatisch mit <b>Dienstende, Gesamtzeit & allen Aktivitäten</b> bearbeitet und das ENDE-Foto gepostet!"
+        )
+        h_gov_act.setObjectName("hintLabel")
+        h_gov_act.setWordWrap(True)
+        cf_gov_lay.addWidget(h_gov_act)
+
+        gov_acts = merge_gov_config(CONFIG.get("gov")).get("activities", list(GOV_DEFAULT_ACTIVITIES))
+        gov_grid = QGridLayout()
+        gov_grid.setHorizontalSpacing(12)
+        gov_grid.setVerticalSpacing(6)
+        self.gov_activity_inputs = []
+        for idx in range(5):
+            slot_num = idx + 3
+            col_hex = GOV_ACTIVITY_COLORS[idx] if idx < len(GOV_ACTIVITY_COLORS) else "#a1a1aa"
+            gov_grid.addWidget(QLabel(f"<span style='color: {col_hex};'>●</span> Taste [{slot_num}] Aktivität:"), idx, 0)
+            inp = QLineEdit()
+            inp.setText(gov_acts[idx] if idx < len(gov_acts) else GOV_DEFAULT_ACTIVITIES[idx])
+            inp.setPlaceholderText(GOV_DEFAULT_ACTIVITIES[idx])
+            inp.textChanged.connect(self._update_style_preview)
+            gov_grid.addWidget(inp, idx, 1)
+            self.gov_activity_inputs.append(inp)
+        cf_gov_lay.addLayout(gov_grid)
+
+        btn_reset_gov = QPushButton("GOV-Aktivitäten auf Standard zurücksetzen (Schleuse, Event, Schutzanfragen...)")
+        btn_reset_gov.clicked.connect(self._reset_gov_activities)
+        cf_gov_lay.addWidget(btn_reset_gov)
+
+        self.card_gov_titles = cf_gov
+        l_form.addWidget(cf_gov)
         l_form.addStretch()
-        self.tabs.addTab(tab_formatting, "Log-Beschriftung & Stil")
+        self.tabs.addTab(tab_formatting, "Log-Beschriftung && Stil")
 
         # ==================== TAB 3: Grandkasten Rechner & F10 ====================
         tab_calc = QWidget()
@@ -1774,13 +1951,15 @@ class SetupDialog(QDialog):
         calc_grid.addWidget(self.calc_scale_combo, 1, 1)
 
         cc1_lay.addLayout(calc_grid)
-        hc1 = QLabel("Tipp: Du kannst die Größe auch direkt im geöffneten F12-Rechner oben rechts per Dropdown umschalten.")
-        hc1.setObjectName("hintLabel")
-        cc1_lay.addWidget(hc1)
+        self.hc1_hint = QLabel("Tipp: Du kannst die Größe auch direkt im geöffneten F12-Fenster oben rechts per Dropdown umschalten.")
+        self.hc1_hint.setObjectName("hintLabel")
+        self.hc1_hint.setWordWrap(True)
+        cc1_lay.addWidget(self.hc1_hint)
         l_calc.addWidget(cc1)
 
         # Card 2: F10 Teleprompter
         cc2, cc2_lay = self._create_card("F10 Teleprompter & Rechte", "Automatische Miranda-Warnung")
+        self.card_prompter_settings = cc2
         
         promp_grid = QGridLayout()
         promp_grid.setHorizontalSpacing(14)
@@ -1820,7 +1999,7 @@ class SetupDialog(QDialog):
         l_calc.addWidget(cc2)
 
         l_calc.addStretch()
-        self.tabs.addTab(tab_calc, "Grandkasten Rechner & F10")
+        self.tabs.addTab(tab_calc, "Grandkasten Rechner && F10")
 
         # ==================== TAB 4: Ingame-HUD & Audio ====================
         tab_hud = QWidget()
@@ -1884,14 +2063,21 @@ class SetupDialog(QDialog):
                 break
         hud_grid.addWidget(self.scale_combo, 3, 1)
 
-        hud_grid.addWidget(QLabel("Schriftart & Schriftgröße:"), 4, 0)
+        hud_grid.addWidget(QLabel("Schriftart (100 geprüft) & Größe:"), 4, 0)
         f_row = QHBoxLayout()
         self.font_combo = QComboBox()
-        self.font_combo.addItems(["Segoe UI", "Bahnschrift", "Roboto", "Montserrat", "Arial", "Consolas"])
-        curr_font = hud_conf.get("font_family", "Segoe UI")
+        self.font_combo.setMaxVisibleItems(18)
+        self.verified_fonts = get_verified_ui_fonts(100, logger=log)
+        for f_i, fam in enumerate(self.verified_fonts):
+            self.font_combo.addItem(fam)
+            f_obj = QFont(fam, 10)
+            f_obj.setStyleStrategy(QFont.PreferAntialias)
+            self.font_combo.setItemData(f_i, f_obj, Qt.FontRole)
+        curr_font = hud_conf.get("font_family", "Inter")
         f_idx = self.font_combo.findText(curr_font)
         if f_idx >= 0:
             self.font_combo.setCurrentIndex(f_idx)
+        self.font_combo.currentTextChanged.connect(self._update_font_preview)
         f_row.addWidget(self.font_combo, 2)
 
         self.font_size_combo = QComboBox()
@@ -1904,10 +2090,19 @@ class SetupDialog(QDialog):
             if self.font_size_combo.itemData(i) == curr_fsize:
                 self.font_size_combo.setCurrentIndex(i)
                 break
+        self.font_size_combo.currentIndexChanged.connect(lambda _: self._update_font_preview())
         f_row.addWidget(self.font_size_combo, 1)
         hud_grid.addLayout(f_row, 4, 1)
 
-        hud_grid.addWidget(QLabel("Transparenz / Deckkraft:"), 5, 0)
+        # Live Font Preview Box
+        self.font_preview_lbl = QLabel()
+        self.font_preview_lbl.setWordWrap(True)
+        self.font_preview_lbl.setFixedHeight(44)
+        self.font_preview_lbl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        hud_grid.addWidget(QLabel(f"<span style='color:#71717a; font-size:10px;'>Live-Vorschau ({len(self.verified_fonts)} Fonts):</span>"), 5, 0)
+        hud_grid.addWidget(self.font_preview_lbl, 5, 1)
+
+        hud_grid.addWidget(QLabel("Transparenz / Deckkraft:"), 6, 0)
         op_lay = QHBoxLayout()
         self.op_slider = QSlider(Qt.Horizontal)
         self.op_slider.setRange(75, 100)
@@ -1918,14 +2113,14 @@ class SetupDialog(QDialog):
         self.op_slider.valueChanged.connect(lambda v: self.op_label.setText(f"{v}%"))
         op_lay.addWidget(self.op_slider)
         op_lay.addWidget(self.op_label)
-        hud_grid.addLayout(op_lay, 5, 1)
+        hud_grid.addLayout(op_lay, 6, 1)
 
         ch1_lay.addLayout(hud_grid)
         l_hud.addWidget(ch1)
 
         # Card 2: Audio & Feedback
         ch2, ch2_lay = self._create_card("Akustik & Feedback", "Soundeffekte")
-        self.cb_sound = QCheckBox("Signalton bei Uploads & Rechner-Aktionen abspielen")
+        self.cb_sound = QCheckBox("Signalton bei Uploads && Aktionen abspielen")
         self.cb_sound.setChecked(CONFIG.get("sound_enabled", True))
         ch2_lay.addWidget(self.cb_sound)
         l_hud.addWidget(ch2)
@@ -1938,7 +2133,7 @@ class SetupDialog(QDialog):
         l_hud.addWidget(ch3)
 
         l_hud.addStretch()
-        self.tabs.addTab(tab_hud, "Ingame-HUD & Audio")
+        self.tabs.addTab(tab_hud, "Ingame-HUD && Audio")
 
         # ==============================================================
         # TAB 4: BODYCAM-MAKROS & HOTKEYS
@@ -2212,7 +2407,7 @@ class SetupDialog(QDialog):
         bottom_bar = QHBoxLayout()
         bottom_bar.setSpacing(10)
 
-        self.save_btn = QPushButton("Einstellungen speichern & anwenden")
+        self.save_btn = QPushButton("Einstellungen speichern && anwenden")
         self.save_btn.setObjectName("btnSave")
         self.save_btn.clicked.connect(self.save_and_close)
         bottom_bar.addWidget(self.save_btn, 2)
@@ -2223,11 +2418,83 @@ class SetupDialog(QDialog):
         bottom_bar.addWidget(self.cancel_btn, 1)
 
         layout.addLayout(bottom_bar)
+        self._on_org_mode_ui_changed()
+        self._update_font_preview()
+        self._update_style_preview()
+
+    def _selected_org_mode(self):
+        if hasattr(self, 'org_mode_combo'):
+            val = self.org_mode_combo.currentData()
+            return "GOV" if str(val or "LSPD").upper() == "GOV" else "LSPD"
+        return "GOV" if is_gov_mode() else "LSPD"
+
+    def _on_org_mode_ui_changed(self):
+        gov = (self._selected_org_mode() == "GOV")
+        if hasattr(self, 'title_lbl'):
+            org_tag = "GOV" if gov else "LSPD"
+            self.setWindowTitle(f"{org_tag} Dienst-Assistent - Einstellungen")
+            self.title_lbl.setText(
+                f"<span style='color: #ffffff; font-size: 14px;'><b>{org_tag}</b> <span style='font-weight: 500; color: #a1a1aa;'>Einstellungen</span></span> "
+                f"<span style='color: #52525b; font-size: 11px; font-weight: normal;'>• Velvet Obsidian</span>"
+            )
+        if hasattr(self, 'org_mode_hint'):
+            if gov:
+                self.org_mode_hint.setText(
+                    "GOV aktiv: Schicht-Logs (START / ENDE mit automatischer Bearbeitungs-Funktion + Aktivitäten als eigene Posts), "
+                    "Bodycam-Makros, Galerie, Live REC-HUD & Anforderungen bleiben aktiv – Strafenkatalog & Rechte (F10) sind ausgeblendet."
+                )
+            else:
+                self.org_mode_hint.setText(
+                    "LSPD aktiv: Vollständiges LSPD-Logbuch (KW-Suche, Zwischenstand), Bußgeld- & TOW-Rechner (F12), Teleprompter & Rechte (F10) sowie Bodycam."
+                )
+        if hasattr(self, 'lspd_discord_box'):
+            self.lspd_discord_box.setVisible(not gov)
+        if hasattr(self, 'gov_discord_box'):
+            self.gov_discord_box.setVisible(gov)
+        if hasattr(self, 'card_lspd_titles'):
+            self.card_lspd_titles.setVisible(not gov)
+        if hasattr(self, 'card_gov_titles'):
+            self.card_gov_titles.setVisible(gov)
+        if hasattr(self, 'card_prompter_settings'):
+            self.card_prompter_settings.setVisible(not gov)
+        if hasattr(self, 'hc1_hint'):
+            if gov:
+                self.hc1_hint.setText(
+                    "Im GOV-Modus öffnet [F12] direkt deine Bodycam & Galerie (ohne Strafenkatalog & Rechte). Hier stellst du Design und Größe des F12-Fensters ein."
+                )
+            else:
+                self.hc1_hint.setText(
+                    "Tipp: Du kannst die Größe auch direkt im geöffneten F12-Rechner oben rechts per Dropdown umschalten."
+                )
+        if hasattr(self, 'tabs') and self.tabs.count() >= 3:
+            self.tabs.setTabText(2, "F12 Bodycam-Fenster" if gov else "Grandkasten Rechner && F10")
+        self._update_style_preview()
+
+    def _update_font_preview(self):
+        if not hasattr(self, 'font_preview_lbl') or not hasattr(self, 'font_combo'):
+            return
+        fam = self.font_combo.currentText() or "Inter"
+        fsize = int(self.font_size_combo.currentData() or 11) if hasattr(self, 'font_size_combo') else 11
+        qss_fam = format_qss_font_family(fam)
+        self.font_preview_lbl.setStyleSheet(
+            f"background: #0d0d10; color: #f4f4f5; border: 1px solid #262632; border-radius: 7px; "
+            f"padding: 4px 10px; font-family: {qss_fam}; font-size: {fsize}px; font-weight: 600;"
+        )
+        self.font_preview_lbl.setText(f"{fam}  •  START 17:00 Uhr  •  Schleuse & Übung äöüß §")
+
+    def _reset_gov_activities(self):
+        if hasattr(self, 'gov_activity_inputs'):
+            for idx, inp in enumerate(self.gov_activity_inputs):
+                inp.setText(GOV_DEFAULT_ACTIVITIES[idx] if idx < len(GOV_DEFAULT_ACTIVITIES) else "")
         self._update_style_preview()
 
     def _update_style_preview(self):
-        tmpl = self.title_inh.text().strip() or "{nr}. Inhaftierung"
-        raw = tmpl.replace("{nr}", "12") if "{nr}" in tmpl else f"12. {tmpl}"
+        if self._selected_org_mode() == "GOV":
+            act_name = self.gov_activity_inputs[0].text().strip() if (hasattr(self, 'gov_activity_inputs') and self.gov_activity_inputs) else "Schleuse"
+            raw = act_name or "Schleuse"
+        else:
+            tmpl = self.title_inh.text().strip() or "{nr}. Inhaftierung"
+            raw = tmpl.replace("{nr}", "12") if "{nr}" in tmpl else f"12. {tmpl}"
         
         is_b = self.cb_bold.isChecked()
         is_u = self.cb_underline.isChecked()
@@ -2314,12 +2581,19 @@ class SetupDialog(QDialog):
             self.lbl_diag_token.setText(f"<span style='color: #ef4444;'>● Discord-Account:</span> Verbindungsfehler ({e})")
             return
 
-        badge = self.badge_input.text().strip()
-        manual_tid = extract_thread_id(self.thread_input.text().strip())
-        
-        tid = get_active_thread_id(token, badge=badge, thread_override=manual_tid, force_refresh=True)
+        mode = self._selected_org_mode()
+        if mode == "GOV":
+            badge = self.gov_badge_input.text().strip() or self.badge_input.text().strip()
+            manual_tid = extract_thread_id(self.gov_thread_input.text().strip())
+            forum_ov = extract_thread_id(self.gov_forum_input.text().strip())
+            tid = get_active_thread_id(token, badge=badge, thread_override=manual_tid, force_refresh=True, org_mode="GOV", forum_override=forum_ov)
+        else:
+            badge = self.badge_input.text().strip()
+            manual_tid = extract_thread_id(self.thread_input.text().strip())
+            tid = get_active_thread_id(token, badge=badge, thread_override=manual_tid, force_refresh=True, org_mode="LSPD")
+
         if tid:
-            th_name = _cached_thread_info.get("name", "")
+            th_name = _cached_thread_info.get("name", "") if not manual_tid else ""
             if not th_name:
                 try:
                     r_t = requests.get(f'https://discord.com/api/v9/channels/{tid}', headers=headers, timeout=5)
@@ -2327,11 +2601,14 @@ class SetupDialog(QDialog):
                         th_name = r_t.json().get('name', '')
                 except Exception:
                     pass
-            self.lbl_diag_thread.setText(f"<span style='color: #4bd4a3;'>● Aktives Logbuch:</span> <b>{th_name or tid}</b>")
-            QMessageBox.information(self, "Verbindung erfolgreich!", f"Discord-Account: {user_info}\n\nAktives Logbuch:\n{th_name or tid}\n(ID: {tid})\n\nAlle Logs werden zuverlässig hierhin gesendet!")
+            self.lbl_diag_thread.setText(f"<span style='color: #4bd4a3;'>● Aktives {mode}-Logbuch:</span> <b>{th_name or tid}</b>")
+            QMessageBox.information(self, "Verbindung erfolgreich!", f"Modus: {mode}\nDiscord-Account: {user_info}\n\nAktives Logbuch:\n{th_name or tid}\n(ID: {tid})\n\nAlle {mode}-Logs werden zuverlässig hierhin gesendet!")
         else:
-            self.lbl_diag_thread.setText("<span style='color: #f7bd2e;'>● Logbuch:</span> <b>Nicht gefunden!</b> Trage deine Badge-ID ein oder füge deinen Thread-Link ein.")
-            QMessageBox.warning(self, "Kein Logbuch gefunden", "Das Logbuch konnte nicht automatisch gefunden werden.\n\nLösung:\n1. Prüfe ob deine Reisepassnummer oben korrekt eingetragen ist.\n2. Alternativ: Klicke in Discord mit Rechtsklick auf deinen Logbuch-Thread -> 'Link kopieren' und füge den Link in das Feld 'Forum Thread-Link' ein!")
+            self.lbl_diag_thread.setText(f"<span style='color: #f7bd2e;'>● {mode}-Logbuch:</span> <b>Nicht gefunden!</b> Füge deinen Thread-Link oder Channel-Link ein.")
+            if mode == "GOV":
+                QMessageBox.warning(self, "Kein GOV-Logbuch gefunden", "Kein GOV-Logbuch gefunden.\n\nLösung:\nKlicke im neuen GOV-Discord mit Rechtsklick auf deinen Logbuch-Thread (oder Kanal) -> 'Link kopieren' und füge ihn oben bei 'GOV Logbuch Thread-Link' ein!")
+            else:
+                QMessageBox.warning(self, "Kein Logbuch gefunden", "Das Logbuch konnte nicht automatisch gefunden werden.\n\nLösung:\n1. Prüfe ob deine Reisepassnummer oben korrekt eingetragen ist.\n2. Alternativ: Klicke in Discord mit Rechtsklick auf deinen Logbuch-Thread -> 'Link kopieren' und füge den Link in das Feld 'Forum Thread-Link' ein!")
 
     def choose_directory(self):
         curr = self.dir_input.text()
@@ -2390,10 +2667,25 @@ class SetupDialog(QDialog):
         overlay_signal.reload_theme.emit()
 
     def apply_to_config_runtime(self):
+        CONFIG["org_mode"] = self._selected_org_mode()
         CONFIG["user_badge"] = self.badge_input.text().strip()
         CONFIG["watch_dir"] = self.dir_input.text().strip() or get_default_watch_dir()
         if hasattr(self, 'thread_input'):
             CONFIG["thread_id"] = extract_thread_id(self.thread_input.text().strip())
+        if hasattr(self, 'gov_thread_input'):
+            gov_acts = []
+            if hasattr(self, 'gov_activity_inputs'):
+                for idx, inp in enumerate(self.gov_activity_inputs):
+                    txt = inp.text().strip()
+                    gov_acts.append(txt or (GOV_DEFAULT_ACTIVITIES[idx] if idx < len(GOV_DEFAULT_ACTIVITIES) else f"Aktivität {idx+1}"))
+            else:
+                gov_acts = list(GOV_DEFAULT_ACTIVITIES)
+            CONFIG["gov"] = {
+                "user_badge": self.gov_badge_input.text().strip() if hasattr(self, 'gov_badge_input') else "",
+                "forum_channel_id": extract_thread_id(self.gov_forum_input.text().strip()) if hasattr(self, 'gov_forum_input') else "",
+                "thread_id": extract_thread_id(self.gov_thread_input.text().strip()),
+                "activities": gov_acts,
+            }
         if hasattr(self, 'token_input'):
             CONFIG["discord_token"] = self.token_input.text().strip()
         CONFIG["calc_scale"] = float(self.calc_scale_combo.currentData())
@@ -2495,9 +2787,17 @@ class SetupDialog(QDialog):
         }
 
     def save_and_close(self):
+        mode = self._selected_org_mode()
         badge = self.badge_input.text().strip()
-        if not badge:
+        gov_tid = self.gov_thread_input.text().strip() if hasattr(self, 'gov_thread_input') else ""
+        gov_fid = self.gov_forum_input.text().strip() if hasattr(self, 'gov_forum_input') else ""
+        gov_badge = self.gov_badge_input.text().strip() if hasattr(self, 'gov_badge_input') else ""
+
+        if mode == "LSPD" and not badge:
             QMessageBox.warning(self, "Fehlende Eingabe", "Bitte gib deine Reisepassnummer / Badge-ID ein!")
+            return
+        if mode == "GOV" and not (gov_tid or gov_fid or gov_badge or badge):
+            QMessageBox.warning(self, "Fehlende Eingabe", "Bitte füge im GOV-Modus mindestens deinen GOV Logbuch Thread-Link oder deine Forum-ID ein!")
             return
 
         self.apply_to_config_runtime()
@@ -2505,8 +2805,8 @@ class SetupDialog(QDialog):
             set_windows_autostart(self.cb_bc_autostart.isChecked())
         save_config(CONFIG)
         global _cached_thread_info
-        _cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1}
-        log(f"[Setup] Gespeichert: Badge={badge}, HUD Theme={CONFIG['hud']['theme']}, Scale={CONFIG['hud']['scale']}")
+        _cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1, "mode": mode, "forum": ""}
+        log(f"[Setup] Gespeichert: Modus={mode}, Badge={badge or gov_badge}, Font={CONFIG['hud']['font_family']}, Theme={CONFIG['hud']['theme']}")
         overlay_signal.reload_theme.emit()
         WindowAnimator.animate_close(self, on_finished=self.accept, duration=130, slide_distance=8)
 
@@ -2516,6 +2816,7 @@ class PDOverlayWindow(QWidget):
         self.setWindowOpacity(0.0)
         self.current_screenshot = None
         self.pending_two_shot = self.load_pending_state()
+        self.gov_store = GovShiftStore(BASE_DIR)
         self.next_numbers = {
             'Inhaftierung': 1,
             'Global': 1,
@@ -2620,46 +2921,46 @@ class PDOverlayWindow(QWidget):
         self.btn_inhaftierung = QPushButton(" [1] 1. Inhaftierung")
         self.btn_inhaftierung.setIcon(create_dot_icon("#4bd4a3", 10))
         self.btn_inhaftierung.setIconSize(QSize(10, 10))
-        self.btn_inhaftierung.clicked.connect(lambda: self.handle_action("Inhaftierung", "Inhaftierung"))
+        self.btn_inhaftierung.clicked.connect(lambda: self._on_slot_action(1))
         self.grid.addWidget(self.btn_inhaftierung, 0, 0)
 
         self.btn_global = QPushButton(" [2] 1. Global")
         self.btn_global.setIcon(create_dot_icon("#ef4444", 10))
         self.btn_global.setIconSize(QSize(10, 10))
-        self.btn_global.clicked.connect(lambda: self.handle_action("Global", "Global"))
+        self.btn_global.clicked.connect(lambda: self._on_slot_action(2))
         self.grid.addWidget(self.btn_global, 0, 1)
 
         self.btn_local = QPushButton(" [3] 1. Local")
         self.btn_local.setIcon(create_dot_icon("#5ea2ef", 10))
         self.btn_local.setIconSize(QSize(10, 10))
-        self.btn_local.clicked.connect(lambda: self.handle_action("Local", "Local"))
+        self.btn_local.clicked.connect(lambda: self._on_slot_action(3))
         self.grid.addWidget(self.btn_local, 1, 0)
 
         self.btn_event = QPushButton(" [4] 1. Event (1/2)")
         self.btn_event.setIcon(create_dot_icon("#a87ffb", 10))
         self.btn_event.setIconSize(QSize(10, 10))
-        self.btn_event.clicked.connect(lambda: self.handle_event_action("Event"))
+        self.btn_event.clicked.connect(lambda: self._on_slot_action(4))
         self.grid.addWidget(self.btn_event, 1, 1)
 
         self.btn_shoprob = QPushButton(" [5] 1. Shoprob (1/2)")
         self.btn_shoprob.setIcon(create_dot_icon("#f7bd2e", 10))
         self.btn_shoprob.setIconSize(QSize(10, 10))
-        self.btn_shoprob.clicked.connect(lambda: self.handle_shoprob_action("Shoprob"))
+        self.btn_shoprob.clicked.connect(lambda: self._on_slot_action(5))
         self.grid.addWidget(self.btn_shoprob, 2, 0)
 
         self.btn_fz = QPushButton(" [6] 1. FZ-Raid (1/2)")
         self.btn_fz.setIcon(create_dot_icon("#2dd4bf", 10))
         self.btn_fz.setIconSize(QSize(10, 10))
-        self.btn_fz.clicked.connect(lambda: self.handle_fz_action("FZ Raid"))
+        self.btn_fz.clicked.connect(lambda: self._on_slot_action(6))
         self.grid.addWidget(self.btn_fz, 2, 1)
 
         self.card_layout.addLayout(self.grid)
 
-        # Streifenpartner Button
+        # Streifenpartner / 5th GOV Activity Button
         self.btn_streifenpartner = QPushButton(" [7] 1. Streifenpartner")
         self.btn_streifenpartner.setIcon(create_dot_icon("#ec5ba3", 10))
         self.btn_streifenpartner.setIconSize(QSize(10, 10))
-        self.btn_streifenpartner.clicked.connect(lambda: self.handle_action("Streifenpartner", "Streifenpartner"))
+        self.btn_streifenpartner.clicked.connect(lambda: self._on_slot_action(7))
         self.card_layout.addWidget(self.btn_streifenpartner)
 
         # Intermediate Summary Button
@@ -2691,39 +2992,89 @@ class PDOverlayWindow(QWidget):
 
         self.apply_theme()
 
+    def _render_header_html(self):
+        hud = CONFIG.get("hud", {})
+        font_size = int(hud.get("font_size", 11))
+        font_family = hud.get("font_family", "Inter")
+        qss_font = format_qss_font_family(font_family)
+        if is_gov_mode():
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            badge_text = gov_cfg.get("user_badge") or str(CONFIG.get("user_badge", "")).strip()
+            badge_pill = (
+                f" <span style='background: #181820; color: #a1a1aa; border: 1px solid #282835; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.82)}px; font-weight: 600;'>#{badge_text}</span>"
+                if badge_text else ""
+            )
+            st = self.gov_store.load()
+            if st.get("active"):
+                st_pill = f" <span style='background: #10241b; color: #4bd4a3; border: 1px solid #1f4d39; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.80)}px; font-weight: 700;'>AKTIV {st.get('start_time_str', '').replace(' Uhr', '')}</span>"
+            else:
+                st_pill = f" <span style='background: #1a1a22; color: #71717a; border: 1px solid #282832; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.80)}px; font-weight: 600;'>BEREIT</span>"
+            self.header_label.setText(
+                f"<span style='font-size: {int(font_size * 1.15)}px; font-weight: 800; color: #4bd4a3;'>GOV</span> "
+                f"<span style='font-size: {int(font_size * 1.05)}px; font-weight: 600; color: #a1a1aa;'>Schicht-Assistent</span>"
+                f"{badge_pill}{st_pill}"
+            )
+        else:
+            badge_text = str(CONFIG.get("user_badge", "317108"))
+            kw_val = _cached_thread_info.get("kw", -1)
+            kw_pill = f" <span style='background: #151d28; color: #5ea2ef; border: 1px solid #1e2c3f; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.82)}px; font-weight: 700;'>KW {kw_val}</span>" if kw_val > 0 else ""
+            self.header_label.setText(
+                f"<span style='font-size: {int(font_size * 1.15)}px; font-weight: 800; color: #ffffff;'>LSPD</span> "
+                f"<span style='font-size: {int(font_size * 1.05)}px; font-weight: 600; color: #71717a;'>Log Assistent</span> "
+                f"<span style='background: #181820; color: #a1a1aa; border: 1px solid #282835; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.82)}px; font-weight: 600;'>#{badge_text}</span>"
+                f"{kw_pill}"
+            )
+        self.header_label.setStyleSheet(f"font-size: {int(font_size * 1.15)}px; border: none; font-family: {qss_font};")
+
+    def refresh_gov_stats(self):
+        if not is_gov_mode():
+            return
+        self._render_header_html()
+        st = self.gov_store.load()
+        self.stats_title.setText("GOV SCHICHT-STATUS")
+        if st.get("active"):
+            elapsed = self.gov_store.get_elapsed_str()
+            acts_txt = format_gov_activities(st.get("activities", []))
+            if len(acts_txt) > 48:
+                acts_txt = acts_txt[:45] + "..."
+            self.stats_line1.setText(
+                f"Start: <b>{st.get('start_time_str', '-')}</b> ({st.get('date_str', '-')})  •  Zeit: <b>{elapsed}</b>"
+            )
+            self.stats_line2.setText(f"Aktivitäten: <b>{acts_txt}</b>")
+        else:
+            last_sum = st.get("last_ended_summary", "")
+            self.stats_line1.setText("Keine aktive Schicht – <b>[1] START</b> drücken")
+            if last_sum:
+                self.stats_line2.setText(f"<span style='color:#71717a;'>Letzte Schicht: {last_sum}</span>")
+            else:
+                self.stats_line2.setText("Aktivitäten: <b>-</b>")
+
     def apply_theme(self):
         hud = CONFIG.get("hud", {})
         colors = get_theme_colors(hud)
         scale = float(hud.get("scale", 1.0))
         font_family = hud.get("font_family", "Inter")
+        qss_font = format_qss_font_family(font_family)
         font_size = int(hud.get("font_size", 11))
         opacity = float(hud.get("opacity", 0.96))
         
         self.setWindowOpacity(opacity)
         font = QFont(font_family, font_size)
+        font.setStyleStrategy(QFont.PreferAntialias)
         self.setFont(font)
         
         pos = hud.get("position", "Oben Rechts")
         x, y, w, h = calculate_overlay_geometry(scale, pos)
         self.setGeometry(x, y, w, h)
 
-        badge_text = str(CONFIG.get("user_badge", "317108"))
-        kw_val = _cached_thread_info.get("kw", -1)
-        kw_pill = f" <span style='background: #151d28; color: #5ea2ef; border: 1px solid #1e2c3f; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.82)}px; font-weight: 700;'>KW {kw_val}</span>" if kw_val > 0 else ""
-        self.header_label.setText(
-            f"<span style='font-size: {int(font_size * 1.15)}px; font-weight: 800; color: #ffffff;'>LSPD</span> "
-            f"<span style='font-size: {int(font_size * 1.05)}px; font-weight: 600; color: #71717a;'>Log Assistent</span> "
-            f"<span style='background: #181820; color: #a1a1aa; border: 1px solid #282835; border-radius: 6px; padding: 2px 7px; font-size: {int(font_size * 0.82)}px; font-weight: 600;'>#{badge_text}</span>"
-            f"{kw_pill}"
-        )
-        self.header_label.setStyleSheet(f"font-size: {int(font_size * 1.15)}px; border: none; font-family: '{font_family}';")
+        self._render_header_html()
 
         self.card.setStyleSheet(f"""
             QFrame {{
                 background-color: {colors['bg']};
                 border: 1px solid {colors['border']};
                 border-radius: {int(14 * scale)}px;
-                font-family: "{font_family}";
+                font-family: {qss_font};
             }}
         """)
 
@@ -2735,12 +3086,12 @@ class PDOverlayWindow(QWidget):
                 padding: {int(6 * scale)}px {int(8 * scale)}px;
             }}
         """)
-        self.stats_title.setStyleSheet(f"color: #71717a; font-size: {int(font_size * 0.88)}px; font-weight: 700; letter-spacing: 0.6px; border: none;")
-        self.stats_line1.setStyleSheet(f"color: {colors['text']}; font-size: {int(font_size * 0.92)}px; border: none;")
-        self.stats_line2.setStyleSheet(f"color: {colors['text']}; font-size: {int(font_size * 0.92)}px; border: none;")
+        self.stats_title.setStyleSheet(f"color: #71717a; font-size: {int(font_size * 0.88)}px; font-weight: 700; letter-spacing: 0.6px; border: none; font-family: {qss_font};")
+        self.stats_line1.setStyleSheet(f"color: {colors['text']}; font-size: {int(font_size * 0.92)}px; border: none; font-family: {qss_font};")
+        self.stats_line2.setStyleSheet(f"color: {colors['text']}; font-size: {int(font_size * 0.92)}px; border: none; font-family: {qss_font};")
 
-        self.status_label.setStyleSheet(f"color: #3b82f6; font-size: {int(font_size * 0.95)}px; font-weight: bold; border: none;")
-        self.notify_label.setStyleSheet(f"color: #10b981; font-size: {int(font_size * 1.05)}px; font-weight: bold; border: none;")
+        self.status_label.setStyleSheet(f"color: #3b82f6; font-size: {int(font_size * 0.95)}px; font-weight: bold; border: none; font-family: {qss_font};")
+        self.notify_label.setStyleSheet(f"color: #10b981; font-size: {int(font_size * 1.05)}px; font-weight: bold; border: none; font-family: {qss_font};")
 
         thumb_w = int(350 * scale)
         thumb_h = int(155 * scale)
@@ -2757,7 +3108,7 @@ class PDOverlayWindow(QWidget):
                 font-weight: 600;
                 border: 1px solid #23232b;
                 text-align: left;
-                font-family: "{font_family}";
+                font-family: {qss_font};
             }}
             QPushButton:hover {{
                 background-color: {colors['btn_hover']};
@@ -2779,7 +3130,7 @@ class PDOverlayWindow(QWidget):
                 font-weight: 700;
                 border: 1px solid #353546;
                 text-align: center;
-                font-family: "{font_family}";
+                font-family: {qss_font};
             }}
             QPushButton:hover {{
                 background-color: #2d2d3a;
@@ -2799,7 +3150,7 @@ class PDOverlayWindow(QWidget):
                 font-size: {font_size}px;
                 font-weight: 600;
                 border: 1px solid #381a1f;
-                font-family: "{font_family}";
+                font-family: {qss_font};
                 text-align: center;
             }}
             QPushButton:hover {{
@@ -2821,7 +3172,7 @@ class PDOverlayWindow(QWidget):
                 font-size: {font_size}px;
                 font-weight: 600;
                 border: 1px solid #23232b;
-                font-family: "{font_family}";
+                font-family: {qss_font};
                 text-align: center;
             }}
             QPushButton:hover {{
@@ -2834,12 +3185,52 @@ class PDOverlayWindow(QWidget):
             }}
         """)
 
+        self.btn_send_summary.setVisible(not is_gov_mode())
+        if is_gov_mode():
+            self.refresh_gov_stats()
+        else:
+            self.stats_title.setText("AKTUELLE STATISTIK")
+
         self.reset_button_styles()
 
     def get_next_number(self, cat):
         return self.next_numbers.get(cat, 1)
 
     def update_button_labels(self, recommendation=None):
+        hud = CONFIG.get("hud", {})
+        scale = float(hud.get("scale", 1.0))
+        dot_sz = max(8, int(10 * scale))
+
+        if is_gov_mode():
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            acts = gov_cfg.get("activities", list(GOV_DEFAULT_ACTIVITIES))
+            st = self.gov_store.load()
+
+            self.btn_inhaftierung.setIcon(create_dot_icon("#4bd4a3", dot_sz))
+            self.btn_inhaftierung.setIconSize(QSize(dot_sz, dot_sz))
+            self.btn_global.setIcon(create_dot_icon("#ef4444", dot_sz))
+            self.btn_global.setIconSize(QSize(dot_sz, dot_sz))
+
+            act_btns = [self.btn_local, self.btn_event, self.btn_shoprob, self.btn_fz, self.btn_streifenpartner]
+            for idx, btn in enumerate(act_btns):
+                col = GOV_ACTIVITY_COLORS[idx] if idx < len(GOV_ACTIVITY_COLORS) else "#a1a1aa"
+                name = acts[idx] if idx < len(acts) else f"Aktivität {idx + 1}"
+                btn.setIcon(create_dot_icon(col, dot_sz))
+                btn.setIconSize(QSize(dot_sz, dot_sz))
+                btn.setText(f" [{idx + 3}] {name}")
+
+            self.btn_inhaftierung.setText(" [1] START (Schicht)")
+            self.btn_global.setText(" [2] ENDE (Schicht)")
+            if not st.get("active"):
+                self.status_label.setText("Schicht starten? Drücke [1] START für Dienstbeginn.")
+                self.status_label.setVisible(True)
+                self.highlight_button(self.btn_inhaftierung, "#4bd4a3", "#122019")
+            else:
+                self.status_label.setText(f"Schicht aktiv seit {st.get('start_time_str', '-')} – [3]–[7] Aktivität oder [2] ENDE")
+                self.status_label.setVisible(True)
+                self.highlight_button(self.btn_global, "#ef4444", "#241215")
+            return
+
         inh_num = self.get_next_number("Inhaftierung")
         gl_num = self.get_next_number("Global")
         lo_num = self.get_next_number("Local")
@@ -2847,10 +3238,6 @@ class PDOverlayWindow(QWidget):
         sh_num = self.get_next_number("Shoprob")
         fz_num = self.get_next_number("FZ Raid")
         sp_num = self.get_next_number("Streifenpartner")
-
-        hud = CONFIG.get("hud", {})
-        scale = float(hud.get("scale", 1.0))
-        dot_sz = max(8, int(10 * scale))
 
         self.btn_inhaftierung.setIcon(create_dot_icon("#4bd4a3", dot_sz))
         self.btn_inhaftierung.setIconSize(QSize(dot_sz, dot_sz))
@@ -2910,6 +3297,9 @@ class PDOverlayWindow(QWidget):
                 self.btn_local.setText(f" [3] {lo_num}. Local")
 
     def update_stats_ui(self, counts):
+        if is_gov_mode():
+            self.refresh_gov_stats()
+            return
         if counts:
             if 'next_numbers' in counts and isinstance(counts['next_numbers'], dict):
                 self.next_numbers.update(counts['next_numbers'])
@@ -2973,6 +3363,9 @@ class PDOverlayWindow(QWidget):
         threading.Thread(target=self._fetch_stats_async, daemon=True).start()
 
     def _fetch_stats_async(self):
+        if is_gov_mode():
+            overlay_signal.gov_shift_updated.emit()
+            return
         counts, _ = calculate_zwischenstand()
         if counts:
             overlay_signal.update_stats.emit(counts)
@@ -2981,6 +3374,7 @@ class PDOverlayWindow(QWidget):
         hud = CONFIG.get("hud", {})
         scale = float(hud.get("scale", 1.0))
         font_size = int(hud.get("font_size", 11))
+        qss_font = format_qss_font_family(hud.get("font_family", "Inter"))
         bg = bg_color or "#18241d"
         btn.setStyleSheet(f"""
             QPushButton {{
@@ -2992,7 +3386,7 @@ class PDOverlayWindow(QWidget):
                 font-weight: 700;
                 border: 1.5px solid {border_color};
                 text-align: left;
-                font-family: "{hud.get('font_family', 'Segoe UI')}";
+                font-family: {qss_font};
             }}
             QPushButton:hover {{
                 background-color: {adjust_color(bg, 1.25)};
@@ -3009,6 +3403,195 @@ class PDOverlayWindow(QWidget):
         self.btn_fz.setStyleSheet(self.btn_base_style)
         self.btn_streifenpartner.setStyleSheet(self.btn_base_style)
         self.update_button_labels()
+
+    def _on_slot_action(self, slot_num):
+        if is_gov_mode():
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            acts = gov_cfg.get("activities", list(GOV_DEFAULT_ACTIVITIES))
+            if slot_num == 1:
+                self.handle_gov_start()
+            elif slot_num == 2:
+                self.handle_gov_end()
+            elif 3 <= slot_num <= 7:
+                idx = slot_num - 3
+                act_name = acts[idx] if idx < len(acts) else f"Aktivität {idx + 1}"
+                self.handle_gov_activity(act_name)
+            return
+
+        if slot_num == 1:
+            self.handle_action("Inhaftierung", "Inhaftierung")
+        elif slot_num == 2:
+            self.handle_action("Global", "Global")
+        elif slot_num == 3:
+            self.handle_action("Local", "Local")
+        elif slot_num == 4:
+            self.handle_event_action("Event")
+        elif slot_num == 5:
+            self.handle_shoprob_action("Shoprob")
+        elif slot_num == 6:
+            self.handle_fz_action("FZ Raid")
+        elif slot_num == 7:
+            self.handle_action("Streifenpartner", "Streifenpartner")
+
+    def handle_gov_start(self):
+        self.auto_timer.stop()
+        shot = self.current_screenshot
+        self.show_notification("Sende GOV START (Schichtbeginn)...")
+        threading.Thread(target=self._gov_start_async, args=(shot,), daemon=True).start()
+
+    def _gov_start_async(self, screenshot_path):
+        token = get_discord_token()
+        if not token:
+            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
+            return
+        thread_id = get_active_thread_id(token, org_mode="GOV")
+        if not thread_id:
+            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt! (Einstellungen → Dienst & Discord)", 3200)
+            return
+
+        now_dt = datetime.datetime.now()
+        date_str = now_dt.strftime("%d.%m.%y")
+        start_time_str = now_dt.strftime("%H:%M Uhr")
+        msg_text = format_gov_start_message(
+            date_str=date_str,
+            start_time_str=start_time_str,
+            end_time_str="-",
+            duration_str="-",
+            activities_str="-",
+            style_cfg=CONFIG.get("log_style"),
+        )
+        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+        success, resp = send_to_discord(token, thread_id, msg_text, file_list)
+        if success:
+            msg_id = extract_discord_message_id(resp)
+            self.gov_store.start_shift(thread_id=thread_id, start_msg_id=msg_id, now_dt=now_dt)
+            try:
+                overlay_signal.bodycam_log_marker.emit(f"GOV START ({start_time_str})")
+            except Exception:
+                pass
+            try:
+                play_beep(1500, 100)
+                play_beep(1900, 150)
+            except Exception:
+                pass
+            overlay_signal.gov_shift_updated.emit()
+            overlay_signal.overlay_notify.emit(f"START gepostet ({start_time_str}) – Schicht aktiv!", 1700)
+            log(f"[GOV] Schicht gestartet: msg_id={msg_id}, thread={thread_id}, start={start_time_str}")
+        else:
+            log(f"[GOV Start Error] {resp}")
+            overlay_signal.overlay_notify.emit("Fehler beim Senden von START.", 2600)
+
+    def handle_gov_activity(self, activity_name):
+        self.auto_timer.stop()
+        shot = self.current_screenshot
+        self.show_notification(f"Sende GOV Aktivität '{activity_name}'...")
+        threading.Thread(target=self._gov_activity_async, args=(activity_name, shot), daemon=True).start()
+
+    def _gov_activity_async(self, activity_name, screenshot_path):
+        token = get_discord_token()
+        if not token:
+            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
+            return
+        thread_id = get_active_thread_id(token, org_mode="GOV")
+        if not thread_id:
+            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
+            return
+
+        msg_text = format_gov_activity_message(activity_name, CONFIG.get("log_style"))
+        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+        success, resp = send_to_discord(token, thread_id, msg_text, file_list)
+        if success:
+            msg_id = extract_discord_message_id(resp)
+            self.gov_store.add_activity(activity_name, msg_id=msg_id)
+            try:
+                overlay_signal.bodycam_log_marker.emit(f"GOV: {activity_name}")
+            except Exception:
+                pass
+            try:
+                play_beep(1400, 90)
+                play_beep(1800, 120)
+            except Exception:
+                pass
+            overlay_signal.gov_shift_updated.emit()
+            overlay_signal.overlay_notify.emit(f"'{activity_name}' gepostet!", 1500)
+            log(f"[GOV] Aktivität gepostet: {activity_name} (msg_id={msg_id})")
+        else:
+            log(f"[GOV Activity Error] {resp}")
+            overlay_signal.overlay_notify.emit(f"Fehler beim Senden von {activity_name}.", 2500)
+
+    def handle_gov_end(self):
+        self.auto_timer.stop()
+        shot = self.current_screenshot
+        self.show_notification("Beende Schicht: Bearbeite START & sende ENDE...")
+        threading.Thread(target=self._gov_end_async, args=(shot,), daemon=True).start()
+
+    def _gov_end_async(self, screenshot_path):
+        token = get_discord_token()
+        if not token:
+            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
+            return
+        thread_id = get_active_thread_id(token, org_mode="GOV")
+        if not thread_id:
+            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
+            return
+
+        st = self.gov_store.load()
+        end_dt = datetime.datetime.now()
+        end_time_str = end_dt.strftime("%H:%M Uhr")
+
+        edited_ok = False
+        duration_str = "-"
+        summary_short = end_time_str
+
+        if st.get("active") and st.get("start_msg_id"):
+            start_epoch = float(st.get("start_epoch") or end_dt.timestamp())
+            duration_str = format_gov_duration(max(0.0, end_dt.timestamp() - start_epoch))
+            acts_str = format_gov_activities(st.get("activities", []))
+            updated_start = format_gov_start_message(
+                date_str=st.get("date_str") or end_dt.strftime("%d.%m.%y"),
+                start_time_str=st.get("start_time_str") or end_time_str,
+                end_time_str=end_time_str,
+                duration_str=duration_str,
+                activities_str=acts_str,
+                style_cfg=CONFIG.get("log_style"),
+            )
+            edit_thread = st.get("thread_id") or thread_id
+            edited_ok, edit_err = edit_discord_message(token, edit_thread, st["start_msg_id"], updated_start)
+            if not edited_ok:
+                log(f"[GOV Edit START Warning] {edit_err}")
+            summary_short = f"{st.get('start_time_str', '').replace(' Uhr', '')}–{end_time_str} ({duration_str})"
+
+        end_msg = format_gov_end_message(CONFIG.get("log_style"))
+        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+        success, resp = send_to_discord(token, thread_id, end_msg, file_list)
+        if success:
+            end_msg_id = extract_discord_message_id(resp)
+            self.gov_store.end_shift(end_msg_id=end_msg_id, summary_text=summary_short)
+            try:
+                overlay_signal.bodycam_log_marker.emit(f"GOV ENDE ({end_time_str}, {duration_str})")
+            except Exception:
+                pass
+            try:
+                play_beep(1500, 100)
+                play_beep(2000, 160)
+            except Exception:
+                pass
+            overlay_signal.gov_shift_updated.emit()
+            if edited_ok:
+                overlay_signal.overlay_notify.emit(f"ENDE gepostet & START aktualisiert ({duration_str})!", 2100)
+            elif st.get("active"):
+                overlay_signal.overlay_notify.emit("ENDE gepostet (START-Post konnte nicht bearbeitet werden).", 2600)
+            else:
+                overlay_signal.overlay_notify.emit("ENDE gepostet (keine aktive START-Nachricht gefunden).", 2300)
+            log(f"[GOV] Schicht beendet: end_msg_id={end_msg_id}, edited_start={edited_ok}, duration={duration_str}")
+        else:
+            log(f"[GOV End Error] {resp}")
+            overlay_signal.overlay_notify.emit("Fehler beim Senden von ENDE.", 2600)
+
+    def handle_overlay_notify(self, text, close_ms=0):
+        self.show_notification(text)
+        if close_ms and close_ms > 0:
+            QTimer.singleShot(int(close_ms), self.close_overlay)
 
     def handle_action(self, cat_key, base_title):
         num = self.get_next_number(cat_key)
@@ -3083,21 +3666,25 @@ class PDOverlayWindow(QWidget):
         threading.Thread(target=self._delete_last_log_async, daemon=True).start()
 
     def _delete_last_log_async(self):
-        success, info = delete_last_discord_log()
+        success, info, deleted_id = delete_last_discord_log(return_msg_id=True)
         if success:
+            extra_sync = ""
+            if is_gov_mode() and deleted_id:
+                sync_note = self.gov_store.remove_by_message_id(deleted_id)
+                if sync_note:
+                    extra_sync = f" ({sync_note})"
+                overlay_signal.gov_shift_updated.emit()
             try:
                 play_beep(1200, 80)
                 play_beep(700, 120)
             except Exception:
                 pass
-            clean_title = info.replace('*', '').replace('_', '').replace('~', '').strip()
-            self.show_notification(f"'{clean_title}' erfolgreich gelöscht.")
+            clean_title = info.replace('*', '').replace('_', '').replace('~', '').strip().splitlines()[0] if info else "Log"
+            overlay_signal.overlay_notify.emit(f"'{clean_title}' gelöscht{extra_sync}.", 2200)
             threading.Thread(target=self._fetch_stats_async, daemon=True).start()
-            QTimer.singleShot(2200, self.close_overlay)
         else:
             log(f"[Delete Log Error] {info}")
-            self.show_notification(f"Fehler: {info}")
-            QTimer.singleShot(2500, self.close_overlay)
+            overlay_signal.overlay_notify.emit(f"Fehler: {info}", 2500)
 
     def handle_send_summary(self):
         self.auto_timer.stop()
@@ -3204,22 +3791,11 @@ class PDOverlayWindow(QWidget):
         if not self.isVisible():
             return
         log(f"[Hotkey] Taste gedrückt: {key_char}")
-        if key_char == "1":
-            self.handle_action("Inhaftierung", "Inhaftierung")
-        elif key_char == "2":
-            self.handle_action("Global", "Global")
-        elif key_char == "3":
-            self.handle_action("Local", "Local")
-        elif key_char == "4":
-            self.handle_event_action("Event")
-        elif key_char == "5":
-            self.handle_shoprob_action("Shoprob")
-        elif key_char == "6":
-            self.handle_fz_action("FZ Raid")
-        elif key_char == "7":
-            self.handle_action("Streifenpartner", "Streifenpartner")
+        if key_char in ("1", "2", "3", "4", "5", "6", "7"):
+            self._on_slot_action(int(key_char))
         elif key_char in ("8", "z", "Z"):
-            self.handle_send_summary()
+            if not is_gov_mode():
+                self.handle_send_summary()
         elif key_char in ("9", "del", "delete", "entf"):
             self.handle_delete_last_log()
 
@@ -3245,7 +3821,7 @@ def watch_medal_folder():
                     full_path = os.path.join(watch_path, fname)
                     time.sleep(0.3)
                     log(f"[Watcher] Neuer Screenshot: {fname}")
-                    rec = analyze_image_recommendation(full_path)
+                    rec = None if is_gov_mode() else analyze_image_recommendation(full_path)
                     log(f"[Watcher] Empfehlung: {rec}")
                     overlay_signal.show_overlay.emit(full_path, rec or "")
             seen_files = current_files
@@ -3256,6 +3832,9 @@ def midnight_summary_scheduler():
     log("[Midnight Scheduler] Aktiviert für 00:00 Uhr.")
     while True:
         try:
+            if is_gov_mode():
+                time.sleep(60)
+                continue
             now = datetime.datetime.now()
             today_str = now.strftime("%Y-%m-%d")
 
@@ -3335,7 +3914,7 @@ def start_keyboard_listener():
             elif key in (keyboard.Key.delete, getattr(keyboard.Key, 'delete', None)) and not tracker.active_mods:
                 overlay_signal.key_pressed.emit("del")
             elif key == keyboard.Key.f10 or str(key) == 'Key.f10' or getattr(key, 'name', '') == 'f10':
-                if not tracker.active_mods:
+                if not tracker.active_mods and not is_gov_mode():
                     log("[Keyboard] F10 Taste erkannt -> Toggle Teleprompter HUD")
                     overlay_signal.toggle_prompter.emit()
             elif key == keyboard.Key.f12 or str(key) == 'Key.f12' or getattr(key, 'name', '') == 'f12':
@@ -3361,12 +3940,13 @@ def create_tray_icon():
     pix.fill(QColor(0, 0, 0, 0))
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor(colors['accent']))
-    p.setPen(QColor(colors['border']))
+    gov = is_gov_mode()
+    p.setBrush(QColor("#0f2e23" if gov else colors['accent']))
+    p.setPen(QColor("#4bd4a3" if gov else colors['border']))
     p.drawRoundedRect(4, 4, 56, 56, 14, 14)
-    p.setFont(QFont("Inter", 24, QFont.Bold))
+    p.setFont(QFont("Inter", 18 if gov else 24, QFont.Bold))
     p.setPen(QColor("#ffffff"))
-    p.drawText(pix.rect(), int(Qt.AlignCenter), "PD")
+    p.drawText(pix.rect(), int(Qt.AlignCenter), "GOV" if gov else "PD")
     p.end()
     return QIcon(pix)
 
@@ -3392,6 +3972,8 @@ def main():
     overlay_signal.show_overlay.connect(overlay.display_screenshot)
     overlay_signal.key_pressed.connect(overlay.on_hotkey_pressed)
     overlay_signal.update_stats.connect(overlay.update_stats_ui)
+    overlay_signal.overlay_notify.connect(overlay.handle_overlay_notify)
+    overlay_signal.gov_shift_updated.connect(overlay.refresh_gov_stats)
 
     bodycam_controller = BodycamController(BASE_DIR, lambda: CONFIG, logger=log, beep_fn=play_beep)
     bodycam_request_store = DiscordRequestStore(BASE_DIR)
@@ -3400,7 +3982,9 @@ def main():
 
     calc_overlay = GrandCalculatorOverlay(
         CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
-        bodycam_controller=bodycam_controller
+        bodycam_controller=bodycam_controller,
+        org_mode=CONFIG.get("org_mode", "LSPD"),
+        font_family=CONFIG.get("hud", {}).get("font_family", "Inter")
     )
     overlay.calc_overlay = calc_overlay
     bodycam_rec_hud.sessionAutoEnded.connect(calc_overlay.refresh_bodycam_gallery)
@@ -3628,6 +4212,8 @@ def main():
     overlay_signal.toggle_calculator.connect(toggle_calc)
 
     def toggle_prompter_hud():
+        if is_gov_mode():
+            return
         log("[Prompter] toggle_prompter_hud getriggert")
         try:
             if hasattr(calc_overlay, 'toggle_floating_prompter'):
@@ -3637,9 +4223,34 @@ def main():
 
     overlay_signal.toggle_prompter.connect(toggle_prompter_hud)
 
+    def sync_org_mode_and_tray():
+        gov = is_gov_mode()
+        font_fam = CONFIG.get("hud", {}).get("font_family", "Inter")
+        try:
+            f_app = QFont(font_fam, 10)
+            f_app.setStyleStrategy(QFont.PreferAntialias)
+            app.setFont(f_app)
+        except Exception:
+            pass
+        try:
+            calc_overlay.set_org_mode("GOV" if gov else "LSPD")
+            calc_overlay.set_ui_font(font_fam)
+        except Exception as e:
+            log(f"[Mode Sync Calc Error] {e}")
+        try:
+            act_prompter.setVisible(not gov)
+            act_summary.setVisible(not gov)
+            act_calc.setText("Bodycam & Galerie (F12)" if gov else "Bußgeld- & TOW-Rechner (F12)")
+            tray.setIcon(create_tray_icon())
+            mode_name = "GOV" if gov else "LSPD"
+            badge_disp = (merge_gov_config(CONFIG.get("gov")).get("user_badge") or CONFIG.get("user_badge", "")) if gov else CONFIG.get("user_badge", "")
+            tray.setToolTip(f"{mode_name} Log Assistent v{CURRENT_VERSION} | Badge: [{badge_disp}]")
+        except Exception:
+            pass
+
     def reload_hud_theme():
         global _cached_thread_info
-        _cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1}
+        _cached_thread_info = {"id": None, "time": 0, "badge": None, "name": "", "kw": -1, "mode": CONFIG.get("org_mode", "LSPD"), "forum": ""}
         overlay.apply_theme()
         calc_theme_name = CONFIG.get("calc_theme", "Grandkasten Cyberpunk")
         calc_overlay.update_theme(calc_theme_name)
@@ -3652,8 +4263,7 @@ def main():
             update_tray_bodycam_labels()
         except Exception:
             pass
-        tray.setIcon(create_tray_icon())
-        tray.setToolTip(f"LSPD Log Assistent v{CURRENT_VERSION} | Badge: [{CONFIG.get('user_badge')}]")
+        sync_org_mode_and_tray()
 
     overlay_signal.reload_theme.connect(reload_hud_theme)
 
@@ -3875,19 +4485,28 @@ def main():
 
     def delete_last_log_from_tray():
         def worker():
-            s, info = delete_last_discord_log()
+            s, info, deleted_id = delete_last_discord_log(return_msg_id=True)
             if s:
+                extra_sync = ""
+                if is_gov_mode() and deleted_id:
+                    sync_note = overlay.gov_store.remove_by_message_id(deleted_id)
+                    if sync_note:
+                        extra_sync = f"<br><br><i>{sync_note}</i>"
+                    overlay_signal.gov_shift_updated.emit()
                 try:
                     play_beep(1200, 80)
                     play_beep(700, 120)
                 except Exception:
                     pass
-                overlay_signal.show_msg.emit("LSPD Log Assistent", f"Letzter Log wurde erfolgreich aus Discord gelöscht:<br><br><b>{info}</b>", "info")
-                c, _ = calculate_zwischenstand()
-                if c:
-                    overlay_signal.update_stats.emit(c)
+                mode_lbl = "GOV" if is_gov_mode() else "LSPD"
+                overlay_signal.show_msg.emit(f"{mode_lbl} Log Assistent", f"Letzter Log wurde erfolgreich aus Discord gelöscht:<br><br><b>{info}</b>{extra_sync}", "info")
+                if not is_gov_mode():
+                    c, _ = calculate_zwischenstand()
+                    if c:
+                        overlay_signal.update_stats.emit(c)
             else:
-                overlay_signal.show_msg.emit("LSPD Log Assistent", f"Konnte letzten Log nicht löschen:<br><br>{info}", "warn")
+                mode_lbl = "GOV" if is_gov_mode() else "LSPD"
+                overlay_signal.show_msg.emit(f"{mode_lbl} Log Assistent", f"Konnte letzten Log nicht löschen:<br><br>{info}", "warn")
         threading.Thread(target=worker, daemon=True).start()
 
     act_delete_log = QAction("Letzten Discord-Log löschen", tray_menu)
@@ -3916,17 +4535,22 @@ def main():
     tray_menu.addAction(act_exit)
 
     tray.setContextMenu(tray_menu)
+    sync_org_mode_and_tray()
     tray.show()
 
-    badge_str = CONFIG.get("user_badge", "317108")
+    mode_str = "GOV" if is_gov_mode() else "LSPD"
+    badge_str = (merge_gov_config(CONFIG.get("gov")).get("user_badge") or CONFIG.get("user_badge", "317108")) if is_gov_mode() else CONFIG.get("user_badge", "317108")
     tray.showMessage(
-        f"LSPD Log Assistent v{CURRENT_VERSION} aktiv!",
-        f"Reisepass #{badge_str} geladen. HUD: {CONFIG.get('hud', {}).get('theme', 'Schwarz-Lila')}.",
+        f"{mode_str} Log Assistent v{CURRENT_VERSION} aktiv!",
+        f"Modus: {mode_str} · Badge #{badge_str} · Schriftart: {CONFIG.get('hud', {}).get('font_family', 'Inter')}.",
         QSystemTrayIcon.Information,
         3000
     )
 
     def initial_fetch():
+        if is_gov_mode():
+            overlay_signal.gov_shift_updated.emit()
+            return
         c, _ = calculate_zwischenstand()
         if c:
             overlay_signal.update_stats.emit(c)

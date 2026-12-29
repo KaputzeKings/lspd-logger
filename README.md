@@ -1,12 +1,29 @@
-# 👮‍♂️ LSPD Log Assistent (v1.6.1)
+# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.0)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.6.1)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.0)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
-Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **Los Santos Police Department** auf GrandRP (DE1). 
+Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **LSPD** und der **Regierung (GOV)** auf GrandRP (DE1). 
 
-Inklusive Echtzeit-HUD, Discord-Forum-Uploader, automatischem Mitternachts-Reset, **Live-`● REC`-Mini-HUD (nur bei offenem GrandRP + Auto-Stopp bei Spielende), Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie vollwertigem **Dienst-Rechner (F12)** für Bußgelder, Wanteds und TOW nach Vorbild von [Grandkasten](https://grandkasten.com/).
+Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, separatem GOV-Discord-Support, automatischem **GOV Schicht-Log System (`START` / Aktivitäten / automatisches `START`-Edit bei `ENDE`)**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem vollwertigen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+
+---
+
+## 🚀 Neu in Version 1.7.0
+
+* **🏛️ Neuer GOV-Modus (umschaltbar unter *Einstellungen → Dienst & Discord*):**
+  * **Eigener separater GOV-Discord:** Eigene Felder für deinen neuen GOV-Discord (Thread-/Channel-Link, optional GOV Forum-ID & GOV Name/Badge) — deine LSPD-Einstellungen bleiben getrennt erhalten.
+  * **GOV Schicht-Log System (eigener Post pro Aktivität + automatische START-Bearbeitung):**
+    * **`[1] START`:** Postet deinen Start-Screenshot mit automatisch ausgefülltem Schicht-Template (`Datum`, `Dienstbeginn`, `Dienstende: -`, `Gesamtzeit: -`, `Aktivitäten: -`).
+    * **`[3]`–`[7]` Aktivitäten (jeweils als eigener Post mit Foto):** Standardmäßig `Schleuse`, `Event`, `Schutzanfragen`, `Personenschutz`, `Bankenschutz` — alle 5 frei umbenennbar unter *Einstellungen → Log-Beschriftung & Stil*.
+    * **`[2] ENDE`:** Bearbeitet **automatisch** deine erste `START`-Nachricht im Discord (trägt `Dienstende`, ausgerechnete `Gesamtzeit` wie `5 Std` / `2 Std 30 Min` sowie alle gemachten `Aktivitäten` ein) **und** sendet zusätzlich deinen `ENDE`-Screenshot als eigenen Post!
+    * **`[9]` / `[ENTF]`:** Löscht den letzten Discord-Post und synchronisiert dabei auch die laufende GOV-Aktivitätsliste.
+  * **Volle Feature-Parität ohne Strafenkatalog & Rechte:** Bodycam-Makros (`ALT+1`–`ALT+4`), Bodycam-Galerie (`F12` / `ALT+G`), Live-`● REC`-HUD, Bodycam-Anforderungen, Autostart, Themes & 100 Schriftarten funktionieren im GOV-Modus genauso — **Bußgeld/TOW-Katalog** und **Teleprompter/Rechte (`F10`)** sind im GOV-Modus sauber ausgeblendet.
+* **🔤 100 geprüfte, fehlerfreie Schriftarten:**
+  * Über **80 gebündelte moderne Google Fonts** (Roboto, Montserrat, Poppins, Outfit, Space Grotesk, Plus Jakarta Sans, DM Sans, Manrope, Geist, JetBrains Mono, Chakra Petch, Rajdhani u. v. m.) + saubere Windows-Vektorfonts.
+  * Jede einzelne Schriftart wird zur Laufzeit automatisch auf **Vektor-Skalierbarkeit, deutsche Umlaute (`äöüÄÖÜß§`) und saubere UI-Höhe/Breite** geprüft — garantiert keine verbuggten, abgeschnittenen oder Symbol-Schriften!
+  * Inklusive **Live-Schriftart-Vorschau** direkt in den Einstellungen.
 
 ---
 

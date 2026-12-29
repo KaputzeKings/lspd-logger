@@ -1,4 +1,5 @@
 from window_animator import WindowAnimator
+from font_manager import format_qss_font_family
 import sys
 import os
 import json
@@ -875,10 +876,12 @@ class GrandCalculatorOverlay(QWidget):
     openBodycamSettingsRequested = Signal()
     openBodycamRequestsRequested = Signal()
 
-    def __init__(self, theme_name=None, parent=None, bodycam_controller=None):
+    def __init__(self, theme_name=None, parent=None, bodycam_controller=None, org_mode="LSPD", font_family="Inter"):
         super().__init__(parent)
         init_custom_fonts(QApplication.instance())
         self.bodycam_controller = bodycam_controller
+        self.org_mode = str(org_mode or "LSPD").upper()
+        self.ui_font_family = str(font_family or "Inter")
         self.db = load_grandkasten_db()
         self.selected_items = {} # unique_key -> {"item": item, "voluntary": count}
         self.current_category = "Alle"
@@ -919,6 +922,7 @@ class GrandCalculatorOverlay(QWidget):
         self.floating_prompter = FloatingPrompterHUD(self, self.theme_data)
 
         self.init_ui()
+        self.set_org_mode(self.org_mode)
         self.resize_to_screen()
 
     def resize_to_screen(self):
@@ -996,10 +1000,11 @@ class GrandCalculatorOverlay(QWidget):
         except Exception:
             pass
 
+        font_css = format_qss_font_family(self.ui_font_family)
         self.setStyleSheet(f"""
             QWidget {{
                 color: {t['text']};
-                font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+                font-family: {font_css};
             }}
             QTabWidget::pane {{
                 border: 1px solid {t['border_subtle']};
@@ -2767,6 +2772,8 @@ class GrandCalculatorOverlay(QWidget):
                 pass
 
     def toggle_floating_prompter(self):
+        if getattr(self, 'org_mode', 'LSPD') == 'GOV':
+            return
         if hasattr(self, 'floating_prompter'):
             if self.floating_prompter.isVisible() and not getattr(self.floating_prompter, '_is_animating_close', False):
                 self.floating_prompter.animate_close()
@@ -2951,8 +2958,7 @@ class GrandCalculatorOverlay(QWidget):
             """)
 
         # Update Title Label
-        if hasattr(self, 'title_lbl'):
-            self.title_lbl.setText(f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> <span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> <span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds, TOW & Bodycam</span>")
+        self._update_header_title()
 
         # Update Theme Combo without triggering signals
         if hasattr(self, 'combo_header_theme') and self.current_theme_name in CALC_THEMES:
@@ -3051,6 +3057,175 @@ class GrandCalculatorOverlay(QWidget):
             self.render_prompter_sentences()
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             self.bodycam_tab.update_theme(t)
+        self.set_ui_font(getattr(self, 'ui_font_family', 'Inter'))
+
+    def _update_header_title(self):
+        t = self.theme_data
+        if not hasattr(self, 'title_lbl'):
+            return
+        if getattr(self, 'org_mode', 'LSPD') == 'GOV':
+            self.setWindowTitle("GOV Dienst-Assistent - Bodycam & Galerie")
+            self.title_lbl.setText(
+                f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GOV</span> "
+                f"<span style='color: #4bd4a3; font-size: 12px; font-weight: 700;'>DIENST-ASSISTENT</span> "
+                f"<span style='color: #71717a; font-size: 11px;'>| Bodycam, Makros &amp; Galerie</span>"
+            )
+        else:
+            self.setWindowTitle("LSPD Dienst-Rechner - 1:1 Grandkasten")
+            self.title_lbl.setText(
+                f"<span style='font-size: 15px; font-weight: 800; color: {t['text']};'>GRANDKASTEN</span> "
+                f"<span style='color: #71717a; font-size: 12px; font-weight: 500;'>DIENST-RECHNER</span> "
+                f"<span style='color: #52525b; font-size: 11px;'>| Bußgeld, Wanteds, TOW &amp; Bodycam</span>"
+            )
+
+    def set_org_mode(self, mode):
+        self.org_mode = "GOV" if str(mode or "LSPD").upper() == "GOV" else "LSPD"
+        is_gov = (self.org_mode == "GOV")
+
+        if is_gov and hasattr(self, 'floating_prompter'):
+            try:
+                self.stop_autoplay()
+                if self.floating_prompter.isVisible():
+                    self.floating_prompter.hide()
+            except Exception:
+                pass
+
+        if hasattr(self, 'tabs'):
+            for tab_w in (getattr(self, 'tab_bussgeld', None), getattr(self, 'tab_tow', None), getattr(self, 'tab_prompter', None)):
+                if tab_w is not None:
+                    idx = self.tabs.indexOf(tab_w)
+                    if idx >= 0:
+                        self.tabs.setTabVisible(idx, not is_gov)
+
+            if is_gov and hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+                bc_idx = self.tabs.indexOf(self.bodycam_tab)
+                if bc_idx >= 0:
+                    self.tabs.setCurrentIndex(bc_idx)
+            elif not is_gov and self.tabs.count() > 0:
+                if self.tabs.currentIndex() < 0 or not self.tabs.isTabVisible(self.tabs.currentIndex()):
+                    self.tabs.setCurrentIndex(0)
+
+        self._update_header_title()
+
+    def set_ui_font(self, font_family):
+        self.ui_font_family = str(font_family or "Inter")
+        font_css = format_qss_font_family(self.ui_font_family)
+        t = self.theme_data
+        self.setStyleSheet(f"""
+            QWidget {{
+                color: {t['text']};
+                font-family: {font_css};
+            }}
+            QTabWidget::pane {{
+                border: 1px solid {t['border_subtle']};
+                background-color: {t['surface']};
+                border-radius: 10px;
+            }}
+            QTabBar::tab {{
+                background-color: {t['card_bg']};
+                color: {t['text_muted']};
+                border: 1px solid {t['border_subtle']};
+                border-bottom: none;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                padding: 9px 24px;
+                font-size: 13px;
+                font-weight: bold;
+                margin-right: 5px;
+            }}
+            QTabBar::tab:selected {{
+                background-color: {t['accent']};
+                color: {t['accent_text']};
+                font-weight: 900;
+                border-color: {t['accent']};
+            }}
+            QLineEdit {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 6px;
+                padding: 7px 12px;
+                font-size: 13px;
+            }}
+            QLineEdit:focus {{
+                border: 1px solid {t['accent']};
+                background-color: {t['card_hover']};
+            }}
+            QComboBox {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border_subtle']};
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 13px;
+            }}
+            QComboBox:focus {{
+                border: 1px solid {t['accent']};
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                selection-background-color: {t['accent']};
+                selection-color: {t['accent_text']};
+                border: 1px solid {t['border_subtle']};
+            }}
+            QScrollArea, QAbstractScrollArea {{
+                background: transparent;
+                background-color: transparent;
+                border: none;
+            }}
+            QScrollArea > QWidget, QScrollArea > QWidget > QWidget, QScrollArea::viewport {{
+                background: transparent;
+                background-color: transparent;
+                border: none;
+            }}
+            QScrollBar:horizontal {{
+                height: 0px;
+                border: none;
+                background: transparent;
+            }}
+            QScrollBar:vertical {{
+                border: none;
+                background: transparent;
+                width: 7px;
+                margin: 0px;
+                border-radius: 3px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {t['border_subtle']};
+                min-height: 25px;
+                border-radius: 3px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {t['accent']};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                height: 0px;
+                background: transparent;
+                border: none;
+            }}
+            QCheckBox {{
+                color: {t['text']};
+                font-size: 13px;
+                spacing: 8px;
+            }}
+            QCheckBox::indicator {{
+                width: 18px;
+                height: 18px;
+                border: 2px solid {t['border_subtle']};
+                border-radius: 4px;
+                background-color: {t['card_bg']};
+            }}
+            QCheckBox::indicator:hover {{
+                border-color: {t['accent']};
+            }}
+            QCheckBox::indicator:checked {{
+                background-color: {t['accent']};
+                border-color: {t['accent']};
+            }}
+        """)
+        self.setFont(QFont(self.ui_font_family, 10))
 
     def _on_bodycam_ui_action(self, action_key):
         # F12-Fenster sofort ausblenden, damit GTA/FiveM den Fokus für das Chat-Makro zurückbekommt
@@ -3094,7 +3269,7 @@ class GrandCalculatorOverlay(QWidget):
         if event.key() in (Qt.Key_Escape, Qt.Key_F12):
             self.animate_close()
             event.accept()
-        elif hasattr(self, 'tabs') and self.tabs.currentIndex() == 2 and not self.search_input.hasFocus():
+        elif getattr(self, 'org_mode', 'LSPD') != 'GOV' and hasattr(self, 'tabs') and self.tabs.currentIndex() == 2 and not self.search_input.hasFocus():
             if event.key() in (Qt.Key_Space, Qt.Key_Right, Qt.Key_Return, Qt.Key_Enter):
                 self.prompter_next()
                 event.accept()
@@ -3118,8 +3293,13 @@ class GrandCalculatorOverlay(QWidget):
     def show_overlay(self):
         self.resize_to_screen()
         self._normal_pos = self.pos()
+        if getattr(self, 'org_mode', 'LSPD') == 'GOV' and hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
+            bc_idx = self.tabs.indexOf(self.bodycam_tab)
+            if bc_idx >= 0:
+                self.tabs.setCurrentIndex(bc_idx)
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             self.bodycam_tab.refresh_all()
             self.bodycam_tab.update_layout_for_width(self.width())
         WindowAnimator.animate_open(self, target_opacity=1.0, duration=190, slide_distance=14)
-        self.search_input.setFocus()
+        if getattr(self, 'org_mode', 'LSPD') != 'GOV':
+            self.search_input.setFocus()
