@@ -1,12 +1,24 @@
-# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.0)
+# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.1)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.0)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.1)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **LSPD** und der **Regierung (GOV)** auf GrandRP (DE1). 
 
-Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, separatem GOV-Discord-Support, automatischem **GOV Schicht-Log System (`START` / Aktivitäten / automatisches `START`-Edit bei `ENDE`)**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem vollwertigen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **offiziellem Discord-Webhook-Modus (100 % bannfrei)** & optionalem **sicheren Lokal-/Zwischenablage-Modus**, automatischem **GOV Schicht-Log System (`START` / Aktivitäten / automatisches `START`-Edit bei `ENDE`)**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem vollwertigen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+
+---
+
+## 🚀 Neu in Version 1.7.1
+
+* **🛡️ Offizieller Discord-Webhook-Modus für GOV (Empfohlen – 100 % bannfrei):**
+  * Trage unter *Einstellungen → Dienst & Discord* deine offizielle Discord-Webhook-URL (`https://discord.com/api/webhooks/...`) plus optional die Thread-ID ein: `START`, Aktivitäten `[3]`–`[7]`, das automatische Bearbeiten der `START`-Nachricht bei `ENDE` sowie `[9]` Löschen laufen komplett über die offizielle Discord-Webhook-API — ganz ohne persönlichen Account-Token!
+* **📋 Optionaler Sicherer Lokal-Modus (0 % Bann-Risiko ohne Server-Rechte):**
+  * Trackt deine GOV-Schicht komplett offline und kopiert bei `[1] START`, `[3]`–`[7]` und `[2] ENDE` sofort den fertigen Text (inkl. ausgerechneter Gesamtzeit & Aktivitäten) in die Zwischenablage.
+* **🔍 Ehrliche Verbindungstest- & HUD-Fehlerdiagnose:**
+  * Der Verbindungstest prüft jetzt wirklich den HTTP-Zugriff auf den Ziel-Thread (meldet z. B. sofort `HTTP 403: Kein Zugriff (Code 50001)` inkl. erkanntem Discord-Benutzernamen statt fälschlich „Verbindung erfolgreich“).
+  * Direkte Steuerung für aktive GOV-Schichten in den Einstellungen (*Schicht-Text kopieren* / *Schicht zurücksetzen*) + Schutz gegen Doppel-Speichern & schnelles Mehrfach-Senden.
 
 ---
 

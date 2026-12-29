@@ -40,11 +40,14 @@ from gov_manager import (
     GovShiftStore, GOV_DEFAULT_ACTIVITIES, GOV_ACTIVITY_COLORS,
     get_default_gov_config, merge_gov_config, format_gov_start_message,
     format_gov_end_message, format_gov_activity_message, format_gov_duration,
-    format_gov_activities, extract_discord_message_id, edit_discord_message
+    format_gov_activities, extract_discord_message_id, edit_discord_message,
+    format_discord_error_short, is_valid_discord_webhook_url, normalize_webhook_url,
+    test_discord_webhook, send_via_discord_webhook, edit_via_discord_webhook,
+    delete_via_discord_webhook
 )
 from font_manager import load_bundled_fonts, get_verified_ui_fonts, format_qss_font_family
 
-CURRENT_VERSION = "1.7.0"
+CURRENT_VERSION = "1.7.1"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1131,6 +1134,7 @@ class OverlaySignal(QObject):
     bodycam_qt_capture = Signal(str, object)
     overlay_notify = Signal(str, int)
     gov_shift_updated = Signal()
+    clipboard_copy_text = Signal(str)
 
 overlay_signal = OverlaySignal()
 
@@ -1661,7 +1665,14 @@ class SetupDialog(QDialog):
         gd_lay = QVBoxLayout(self.gov_discord_box)
         gd_lay.setContentsMargins(0, 0, 0, 0)
         gd_lay.setSpacing(6)
-        gd_lay.addWidget(QLabel("<span style='color: #4bd4a3;'>●</span> GOV Logbuch Thread-Link oder Channel-ID (Neuer GOV-Discord):"))
+
+        gd_lay.addWidget(QLabel("<span style='color: #4bd4a3;'>●</span> Offizielle GOV Discord Webhook-URL (Empfohlen – 100 % bannfrei):"))
+        self.gov_webhook_input = QLineEdit()
+        self.gov_webhook_input.setPlaceholderText("Optional: https://discord.com/api/webhooks/... (direktes Posten & START-Edit ohne Account-Token)")
+        self.gov_webhook_input.setText(gov_cfg.get("webhook_url", ""))
+        gd_lay.addWidget(self.gov_webhook_input)
+
+        gd_lay.addWidget(QLabel("<span style='color: #5ea2ef;'>●</span> GOV Logbuch Thread-Link oder Channel-ID (Neuer GOV-Discord):"))
         self.gov_thread_input = QLineEdit()
         self.gov_thread_input.setPlaceholderText("Discord-Link zu deinem GOV-Logbuch Thread oder Channel einfügen")
         self.gov_thread_input.setText(gov_cfg.get("thread_id", ""))
@@ -1688,10 +1699,33 @@ class SetupDialog(QDialog):
         gd_row2.addLayout(gd_col_b, 1)
         gd_lay.addLayout(gd_row2)
 
+        self.cb_gov_local_only = QCheckBox("Sicherer Lokal-Modus (Nur Zwischenablage – kein Discord-API-Versand, 0 % Bann-Risiko)")
+        self.cb_gov_local_only.setChecked(bool(gov_cfg.get("local_only", False)))
+        gd_lay.addWidget(self.cb_gov_local_only)
+
+        # Aktive GOV-Schicht Schnellsteuerung
+        gov_st_box = QFrame()
+        gov_st_box.setStyleSheet("background: #0d0d10; border: 1px solid #23232b; border-radius: 6px;")
+        gst_lay = QHBoxLayout(gov_st_box)
+        gst_lay.setContentsMargins(8, 5, 8, 5)
+        gst_lay.setSpacing(8)
+        self.lbl_gov_shift_info = QLabel()
+        self.lbl_gov_shift_info.setStyleSheet("border: none; font-size: 10px; color: #a1a1aa;")
+        gst_lay.addWidget(self.lbl_gov_shift_info, 1)
+        btn_gov_copy = QPushButton("Schicht-Text kopieren")
+        btn_gov_copy.setStyleSheet("QPushButton { padding: 4px 10px; font-size: 10px; }")
+        btn_gov_copy.clicked.connect(self._copy_current_gov_shift_text)
+        gst_lay.addWidget(btn_gov_copy)
+        btn_gov_reset = QPushButton("Schicht zurücksetzen")
+        btn_gov_reset.setStyleSheet("QPushButton { padding: 4px 10px; font-size: 10px; color: #f87171; border-color: #381a1f; }")
+        btn_gov_reset.clicked.connect(self._reset_active_gov_shift)
+        gst_lay.addWidget(btn_gov_reset)
+        gd_lay.addWidget(gov_st_box)
+        self._refresh_gov_shift_settings_label()
+
         gov_hint = QLabel("<span style='color: #888888; font-size: 10px; font-weight: normal;'>"
-                          "<b>Neuer GOV-Discord:</b> Deine LSPD-Einstellungen bleiben getrennt gespeichert! "
-                          "Klicke im GOV-Discord mit Rechtsklick auf deinen Logbuch-Thread (oder Kanal) ➔ <i>Link kopieren</i> und füge ihn oben ein. "
-                          "Wenn du stattdessen das GOV-Forum angibst, sucht die App automatisch deinen neuesten Thread.</span>")
+                          "<b>Tipp (100 % bannfrei):</b> Wenn du eine offizielle <b>Webhook-URL</b> einträgst (plus optional deine Thread-ID für Forum-Threads), "
+                          "sendet &amp; bearbeitet die App deine GOV-Logs direkt ohne Account-Token. Alternativ trackt der <b>Lokal-Modus</b> alles offline und kopiert den fertigen Text in deine Zwischenablage.</span>")
         gov_hint.setStyleSheet("border: none; margin-top: 2px;")
         gov_hint.setWordWrap(True)
         gd_lay.addWidget(gov_hint)
@@ -2559,7 +2593,56 @@ class SetupDialog(QDialog):
             for ak, edit in self.bc_macro_edits.items():
                 edit.setPlainText("\n".join(BODYCAM_ACTIONS[ak]["default_macros"]))
 
+    def _refresh_gov_shift_settings_label(self):
+        if not hasattr(self, 'lbl_gov_shift_info'):
+            return
+        st = GovShiftStore(BASE_DIR).load()
+        if st.get("active"):
+            acts = format_gov_activities(st.get("activities", []))
+            elap = GovShiftStore(BASE_DIR).get_elapsed_str()
+            self.lbl_gov_shift_info.setText(
+                f"<span style='color:#4bd4a3;'>● Aktive GOV-Schicht:</span> Seit <b>{st.get('start_time_str','-')}</b> ({elap}) · Aktivitäten: <b>{acts}</b>"
+            )
+        else:
+            self.lbl_gov_shift_info.setText("<span style='color:#71717a;'>● GOV-Schicht:</span> Derzeit keine aktive Schicht")
+
+    def _copy_current_gov_shift_text(self):
+        store = GovShiftStore(BASE_DIR)
+        st = store.load()
+        txt = store.build_current_summary_text(style_cfg=CONFIG.get("log_style"), as_ended=bool(st.get("active")))
+        QApplication.clipboard().setText(txt)
+        QMessageBox.information(self, "In Zwischenablage kopiert", f"Folgender GOV-Schichttext wurde kopiert:\n\n{txt}")
+
+    def _reset_active_gov_shift(self):
+        GovShiftStore(BASE_DIR).reset_shift()
+        self._refresh_gov_shift_settings_label()
+        overlay_signal.gov_shift_updated.emit()
+
     def _run_connection_test(self):
+        mode = self._selected_org_mode()
+
+        if mode == "GOV" and hasattr(self, 'cb_gov_local_only') and self.cb_gov_local_only.isChecked():
+            self.lbl_diag_token.setText("<span style='color: #4bd4a3;'>● Modus:</span> <b>Sicherer Lokal-Modus (0 % Bann-Risiko)</b>")
+            self.lbl_diag_thread.setText("<span style='color: #4bd4a3;'>● Versand:</span> Text wird lokal berechnet & in die Zwischenablage kopiert")
+            QMessageBox.information(self, "Sicherer Lokal-Modus aktiv", "Im sicheren Lokal-Modus werden keine Discord-API-Anfragen gesendet.\n\nBei [1] START, [3]–[7] Aktivitäten und [2] ENDE wird der fertige Text automatisch berechnet und in deine Zwischenablage kopiert!")
+            return
+
+        if mode == "GOV" and hasattr(self, 'gov_webhook_input') and self.gov_webhook_input.text().strip():
+            wh_url = self.gov_webhook_input.text().strip()
+            ok_wh, wh_info = test_discord_webhook(wh_url)
+            if ok_wh and isinstance(wh_info, dict):
+                wh_name = wh_info.get("name", "Discord Webhook")
+                wh_ch = wh_info.get("channel_id", "")
+                tid_opt = extract_thread_id(self.gov_thread_input.text().strip())
+                self.lbl_diag_token.setText(f"<span style='color: #4bd4a3;'>● Offizieller Webhook:</span> <b>{wh_name}</b> (100 % bannfrei)")
+                self.lbl_diag_thread.setText(f"<span style='color: #4bd4a3;'>● Ziel:</span> Kanal {wh_ch}" + (f" → Thread {tid_opt}" if tid_opt else ""))
+                QMessageBox.information(self, "Webhook erfolgreich geprüft!", f"Offizieller Discord-Webhook verbunden:\n\nName: {wh_name}\nKanal-ID: {wh_ch}" + (f"\nThread-ID: {tid_opt}" if tid_opt else "") + "\n\nDirektes Posten & START-Edit laufen komplett ohne Account-Token!")
+            else:
+                self.lbl_diag_token.setText(f"<span style='color: #ef4444;'>● Webhook-Fehler:</span> <b>{wh_info}</b>")
+                self.lbl_diag_thread.setText("<span style='color: #ef4444;'>● GOV-Logbuch:</span> Webhook nicht erreichbar")
+                QMessageBox.warning(self, "Webhook ungültig", f"Die eingegebene Webhook-URL konnte nicht erreicht werden:\n\n{wh_info}")
+            return
+
         token = self.token_input.text().strip() or get_discord_token()
         if not token:
             self.lbl_diag_token.setText("<span style='color: #ef4444;'>● Discord-Account:</span> <b>Kein Token gefunden!</b> (Starte Discord Desktop oder füge deinen Token oben ein)")
@@ -2572,7 +2655,9 @@ class SetupDialog(QDialog):
             r_me = requests.get('https://discord.com/api/v9/users/@me', headers=headers, timeout=5)
             if r_me.status_code == 200:
                 u = r_me.json()
-                user_info = f"{u.get('username')}#{u.get('discriminator')} (ID: {u.get('id')})"
+                disc = u.get('discriminator', '0')
+                uname = u.get('username', '') if disc in ('0', '', None) else f"{u.get('username')}#{disc}"
+                user_info = f"{uname} (ID: {u.get('id')})"
                 self.lbl_diag_token.setText(f"<span style='color: #4bd4a3;'>● Discord-Account:</span> <b>{user_info}</b>")
             else:
                 self.lbl_diag_token.setText(f"<span style='color: #ef4444;'>● Discord-Account:</span> Token ungültig (Fehler {r_me.status_code})")
@@ -2581,7 +2666,6 @@ class SetupDialog(QDialog):
             self.lbl_diag_token.setText(f"<span style='color: #ef4444;'>● Discord-Account:</span> Verbindungsfehler ({e})")
             return
 
-        mode = self._selected_org_mode()
         if mode == "GOV":
             badge = self.gov_badge_input.text().strip() or self.badge_input.text().strip()
             manual_tid = extract_thread_id(self.gov_thread_input.text().strip())
@@ -2593,20 +2677,38 @@ class SetupDialog(QDialog):
             tid = get_active_thread_id(token, badge=badge, thread_override=manual_tid, force_refresh=True, org_mode="LSPD")
 
         if tid:
-            th_name = _cached_thread_info.get("name", "") if not manual_tid else ""
-            if not th_name:
-                try:
-                    r_t = requests.get(f'https://discord.com/api/v9/channels/{tid}', headers=headers, timeout=5)
-                    if r_t.status_code == 200:
-                        th_name = r_t.json().get('name', '')
-                except Exception:
-                    pass
-            self.lbl_diag_thread.setText(f"<span style='color: #4bd4a3;'>● Aktives {mode}-Logbuch:</span> <b>{th_name or tid}</b>")
-            QMessageBox.information(self, "Verbindung erfolgreich!", f"Modus: {mode}\nDiscord-Account: {user_info}\n\nAktives Logbuch:\n{th_name or tid}\n(ID: {tid})\n\nAlle {mode}-Logs werden zuverlässig hierhin gesendet!")
+            th_name = ""
+            access_err = None
+            try:
+                r_t = requests.get(f'https://discord.com/api/v9/channels/{tid}', headers=headers, timeout=6)
+                if r_t.status_code == 200:
+                    th_name = r_t.json().get('name', '')
+                else:
+                    access_err = (r_t.status_code, format_discord_error_short(f"HTTP {r_t.status_code}: {r_t.text}"))
+            except Exception as e:
+                access_err = (0, str(e))
+
+            if access_err:
+                st_code, err_txt = access_err
+                self.lbl_diag_thread.setText(f"<span style='color: #ef4444;'>● {mode}-Logbuch (ID {tid}):</span> <b>{err_txt}</b>")
+                QMessageBox.warning(
+                    self,
+                    f"Kein Zugriff auf Logbuch (HTTP {st_code})",
+                    f"Erkannter Discord-Account:\n{user_info}\n\n"
+                    f"Ziel-Thread / Kanal-ID: {tid}\n"
+                    f"Fehler: {err_txt}\n\n"
+                    "Mögliche Ursachen:\n"
+                    "1. Die App hat einen anderen Discord-Account (z. B. im Browser) erkannt, der nicht auf diesem Server ist.\n"
+                    "2. Der Thread ist archiviert/gesperrt oder der kopierte Link ist falsch.\n"
+                    "3. Für 100 % bannfreies Senden nutze oben eine offizielle Discord Webhook-URL oder den sicheren Lokal-Modus."
+                )
+            else:
+                self.lbl_diag_thread.setText(f"<span style='color: #4bd4a3;'>● Aktives {mode}-Logbuch:</span> <b>{th_name or tid}</b>")
+                QMessageBox.information(self, "Verbindung erfolgreich!", f"Modus: {mode}\nDiscord-Account: {user_info}\n\nAktives Logbuch:\n{th_name or tid}\n(ID: {tid})\n\nZugriff bestätigt!")
         else:
             self.lbl_diag_thread.setText(f"<span style='color: #f7bd2e;'>● {mode}-Logbuch:</span> <b>Nicht gefunden!</b> Füge deinen Thread-Link oder Channel-Link ein.")
             if mode == "GOV":
-                QMessageBox.warning(self, "Kein GOV-Logbuch gefunden", "Kein GOV-Logbuch gefunden.\n\nLösung:\nKlicke im neuen GOV-Discord mit Rechtsklick auf deinen Logbuch-Thread (oder Kanal) -> 'Link kopieren' und füge ihn oben bei 'GOV Logbuch Thread-Link' ein!")
+                QMessageBox.warning(self, "Kein GOV-Logbuch gefunden", "Kein GOV-Logbuch gefunden.\n\nLösung:\nKlicke im neuen GOV-Discord mit Rechtsklick auf deinen Logbuch-Thread (oder Kanal) -> 'Link kopieren' und füge ihn oben bei 'GOV Logbuch Thread-Link' ein (oder trage eine offizielle Webhook-URL ein)!")
             else:
                 QMessageBox.warning(self, "Kein Logbuch gefunden", "Das Logbuch konnte nicht automatisch gefunden werden.\n\nLösung:\n1. Prüfe ob deine Reisepassnummer oben korrekt eingetragen ist.\n2. Alternativ: Klicke in Discord mit Rechtsklick auf deinen Logbuch-Thread -> 'Link kopieren' und füge den Link in das Feld 'Forum Thread-Link' ein!")
 
@@ -2684,6 +2786,8 @@ class SetupDialog(QDialog):
                 "user_badge": self.gov_badge_input.text().strip() if hasattr(self, 'gov_badge_input') else "",
                 "forum_channel_id": extract_thread_id(self.gov_forum_input.text().strip()) if hasattr(self, 'gov_forum_input') else "",
                 "thread_id": extract_thread_id(self.gov_thread_input.text().strip()),
+                "webhook_url": normalize_webhook_url(self.gov_webhook_input.text().strip()) if hasattr(self, 'gov_webhook_input') else "",
+                "local_only": bool(self.cb_gov_local_only.isChecked()) if hasattr(self, 'cb_gov_local_only') else False,
                 "activities": gov_acts,
             }
         if hasattr(self, 'token_input'):
@@ -2787,19 +2891,27 @@ class SetupDialog(QDialog):
         }
 
     def save_and_close(self):
+        if getattr(self, "_is_saving", False) or getattr(self, "_is_animating_close", False):
+            return
         mode = self._selected_org_mode()
         badge = self.badge_input.text().strip()
         gov_tid = self.gov_thread_input.text().strip() if hasattr(self, 'gov_thread_input') else ""
         gov_fid = self.gov_forum_input.text().strip() if hasattr(self, 'gov_forum_input') else ""
         gov_badge = self.gov_badge_input.text().strip() if hasattr(self, 'gov_badge_input') else ""
+        gov_wh = self.gov_webhook_input.text().strip() if hasattr(self, 'gov_webhook_input') else ""
+        gov_local = bool(self.cb_gov_local_only.isChecked()) if hasattr(self, 'cb_gov_local_only') else False
 
         if mode == "LSPD" and not badge:
             QMessageBox.warning(self, "Fehlende Eingabe", "Bitte gib deine Reisepassnummer / Badge-ID ein!")
             return
-        if mode == "GOV" and not (gov_tid or gov_fid or gov_badge or badge):
-            QMessageBox.warning(self, "Fehlende Eingabe", "Bitte füge im GOV-Modus mindestens deinen GOV Logbuch Thread-Link oder deine Forum-ID ein!")
+        if mode == "GOV" and not (gov_local or gov_wh or gov_tid or gov_fid or gov_badge or badge):
+            QMessageBox.warning(self, "Fehlende Eingabe", "Bitte füge im GOV-Modus eine Webhook-URL, deinen GOV Logbuch Thread-Link ein oder aktiviere den sicheren Lokal-Modus!")
+            return
+        if mode == "GOV" and gov_wh and not is_valid_discord_webhook_url(gov_wh):
+            QMessageBox.warning(self, "Ungültige Webhook-URL", "Die GOV Webhook-URL hat kein gültiges Discord-Format.\nErwartet: https://discord.com/api/webhooks/...")
             return
 
+        self._is_saving = True
         self.apply_to_config_runtime()
         if hasattr(self, 'cb_bc_autostart'):
             set_windows_autostart(self.cb_bc_autostart.isChecked())
@@ -2817,6 +2929,7 @@ class PDOverlayWindow(QWidget):
         self.current_screenshot = None
         self.pending_two_shot = self.load_pending_state()
         self.gov_store = GovShiftStore(BASE_DIR)
+        self._is_sending = False
         self.next_numbers = {
             'Inhaftierung': 1,
             'Global': 1,
@@ -3405,6 +3518,8 @@ class PDOverlayWindow(QWidget):
         self.update_button_labels()
 
     def _on_slot_action(self, slot_num):
+        if getattr(self, "_is_sending", False):
+            return
         if is_gov_mode():
             gov_cfg = merge_gov_config(CONFIG.get("gov"))
             acts = gov_cfg.get("activities", list(GOV_DEFAULT_ACTIVITIES))
@@ -3434,159 +3549,252 @@ class PDOverlayWindow(QWidget):
             self.handle_action("Streifenpartner", "Streifenpartner")
 
     def handle_gov_start(self):
+        if self._is_sending:
+            return
+        self._is_sending = True
         self.auto_timer.stop()
         shot = self.current_screenshot
         self.show_notification("Sende GOV START (Schichtbeginn)...")
         threading.Thread(target=self._gov_start_async, args=(shot,), daemon=True).start()
 
     def _gov_start_async(self, screenshot_path):
-        token = get_discord_token()
-        if not token:
-            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
-            return
-        thread_id = get_active_thread_id(token, org_mode="GOV")
-        if not thread_id:
-            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt! (Einstellungen → Dienst & Discord)", 3200)
-            return
+        try:
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            now_dt = datetime.datetime.now()
+            date_str = now_dt.strftime("%d.%m.%y")
+            start_time_str = now_dt.strftime("%H:%M Uhr")
+            msg_text = format_gov_start_message(
+                date_str=date_str,
+                start_time_str=start_time_str,
+                end_time_str="-",
+                duration_str="-",
+                activities_str="-",
+                style_cfg=CONFIG.get("log_style"),
+            )
 
-        now_dt = datetime.datetime.now()
-        date_str = now_dt.strftime("%d.%m.%y")
-        start_time_str = now_dt.strftime("%H:%M Uhr")
-        msg_text = format_gov_start_message(
-            date_str=date_str,
-            start_time_str=start_time_str,
-            end_time_str="-",
-            duration_str="-",
-            activities_str="-",
-            style_cfg=CONFIG.get("log_style"),
-        )
-        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
-        success, resp = send_to_discord(token, thread_id, msg_text, file_list)
-        if success:
-            msg_id = extract_discord_message_id(resp)
-            self.gov_store.start_shift(thread_id=thread_id, start_msg_id=msg_id, now_dt=now_dt)
-            try:
-                overlay_signal.bodycam_log_marker.emit(f"GOV START ({start_time_str})")
-            except Exception:
-                pass
-            try:
-                play_beep(1500, 100)
-                play_beep(1900, 150)
-            except Exception:
-                pass
-            overlay_signal.gov_shift_updated.emit()
-            overlay_signal.overlay_notify.emit(f"START gepostet ({start_time_str}) – Schicht aktiv!", 1700)
-            log(f"[GOV] Schicht gestartet: msg_id={msg_id}, thread={thread_id}, start={start_time_str}")
-        else:
-            log(f"[GOV Start Error] {resp}")
-            overlay_signal.overlay_notify.emit("Fehler beim Senden von START.", 2600)
+            # 1. Sicherer Lokal-Modus (0 % Bann-Risiko)
+            if gov_cfg.get("local_only"):
+                self.gov_store.start_shift(thread_id="", start_msg_id="", now_dt=now_dt, via_webhook=False)
+                overlay_signal.clipboard_copy_text.emit(msg_text)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV START ({start_time_str})")
+                    play_beep(1500, 100)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                overlay_signal.overlay_notify.emit(f"START ({start_time_str}) in Zwischenablage kopiert!", 2000)
+                log(f"[GOV Local] Schicht gestartet ({start_time_str})")
+                return
+
+            file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+            wh_url = gov_cfg.get("webhook_url", "")
+
+            # 2. Offizieller Discord Webhook (100 % bannfrei)
+            if is_valid_discord_webhook_url(wh_url):
+                thread_opt = extract_thread_id(gov_cfg.get("thread_id", ""))
+                success, resp = send_via_discord_webhook(wh_url, msg_text, file_list, thread_id=thread_opt)
+                via_wh = True
+                used_tid = thread_opt
+            else:
+                token = get_discord_token()
+                if not token:
+                    overlay_signal.overlay_notify.emit("Kein Discord Token / Webhook gefunden.", 2600)
+                    return
+                used_tid = get_active_thread_id(token, org_mode="GOV")
+                if not used_tid:
+                    overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt! (Einstellungen → Dienst & Discord)", 3200)
+                    return
+                success, resp = send_to_discord(token, used_tid, msg_text, file_list)
+                via_wh = False
+
+            if success:
+                msg_id = extract_discord_message_id(resp)
+                self.gov_store.start_shift(thread_id=used_tid, start_msg_id=msg_id, now_dt=now_dt, via_webhook=via_wh)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV START ({start_time_str})")
+                except Exception:
+                    pass
+                try:
+                    play_beep(1500, 100)
+                    play_beep(1900, 150)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                overlay_signal.overlay_notify.emit(f"START gepostet ({start_time_str}) – Schicht aktiv!", 1700)
+                log(f"[GOV] Schicht gestartet: msg_id={msg_id}, thread={used_tid}, webhook={via_wh}, start={start_time_str}")
+            else:
+                log(f"[GOV Start Error] {resp}")
+                overlay_signal.overlay_notify.emit(format_discord_error_short(resp, "Fehler beim Senden von START."), 3200)
+        finally:
+            self._is_sending = False
 
     def handle_gov_activity(self, activity_name):
+        if self._is_sending:
+            return
+        self._is_sending = True
         self.auto_timer.stop()
         shot = self.current_screenshot
         self.show_notification(f"Sende GOV Aktivität '{activity_name}'...")
         threading.Thread(target=self._gov_activity_async, args=(activity_name, shot), daemon=True).start()
 
     def _gov_activity_async(self, activity_name, screenshot_path):
-        token = get_discord_token()
-        if not token:
-            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
-            return
-        thread_id = get_active_thread_id(token, org_mode="GOV")
-        if not thread_id:
-            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
-            return
+        try:
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            msg_text = format_gov_activity_message(activity_name, CONFIG.get("log_style"))
 
-        msg_text = format_gov_activity_message(activity_name, CONFIG.get("log_style"))
-        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
-        success, resp = send_to_discord(token, thread_id, msg_text, file_list)
-        if success:
-            msg_id = extract_discord_message_id(resp)
-            self.gov_store.add_activity(activity_name, msg_id=msg_id)
-            try:
-                overlay_signal.bodycam_log_marker.emit(f"GOV: {activity_name}")
-            except Exception:
-                pass
-            try:
-                play_beep(1400, 90)
-                play_beep(1800, 120)
-            except Exception:
-                pass
-            overlay_signal.gov_shift_updated.emit()
-            overlay_signal.overlay_notify.emit(f"'{activity_name}' gepostet!", 1500)
-            log(f"[GOV] Aktivität gepostet: {activity_name} (msg_id={msg_id})")
-        else:
-            log(f"[GOV Activity Error] {resp}")
-            overlay_signal.overlay_notify.emit(f"Fehler beim Senden von {activity_name}.", 2500)
+            if gov_cfg.get("local_only"):
+                self.gov_store.add_activity(activity_name, msg_id="")
+                overlay_signal.clipboard_copy_text.emit(msg_text)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV: {activity_name}")
+                    play_beep(1400, 90)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                overlay_signal.overlay_notify.emit(f"'{activity_name}' gezählt & kopiert!", 1800)
+                log(f"[GOV Local] Aktivität erfasst: {activity_name}")
+                return
+
+            file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+            wh_url = gov_cfg.get("webhook_url", "")
+
+            if is_valid_discord_webhook_url(wh_url):
+                thread_opt = extract_thread_id(gov_cfg.get("thread_id", ""))
+                success, resp = send_via_discord_webhook(wh_url, msg_text, file_list, thread_id=thread_opt)
+            else:
+                token = get_discord_token()
+                if not token:
+                    overlay_signal.overlay_notify.emit("Kein Discord Token / Webhook gefunden.", 2600)
+                    return
+                thread_id = get_active_thread_id(token, org_mode="GOV")
+                if not thread_id:
+                    overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
+                    return
+                success, resp = send_to_discord(token, thread_id, msg_text, file_list)
+
+            if success:
+                msg_id = extract_discord_message_id(resp)
+                self.gov_store.add_activity(activity_name, msg_id=msg_id)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV: {activity_name}")
+                except Exception:
+                    pass
+                try:
+                    play_beep(1400, 90)
+                    play_beep(1800, 120)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                overlay_signal.overlay_notify.emit(f"'{activity_name}' gepostet!", 1500)
+                log(f"[GOV] Aktivität gepostet: {activity_name} (msg_id={msg_id})")
+            else:
+                log(f"[GOV Activity Error] {resp}")
+                overlay_signal.overlay_notify.emit(format_discord_error_short(resp, f"Fehler beim Senden von {activity_name}."), 3200)
+        finally:
+            self._is_sending = False
 
     def handle_gov_end(self):
+        if self._is_sending:
+            return
+        self._is_sending = True
         self.auto_timer.stop()
         shot = self.current_screenshot
         self.show_notification("Beende Schicht: Bearbeite START & sende ENDE...")
         threading.Thread(target=self._gov_end_async, args=(shot,), daemon=True).start()
 
     def _gov_end_async(self, screenshot_path):
-        token = get_discord_token()
-        if not token:
-            overlay_signal.overlay_notify.emit("Kein Discord Token gefunden.", 2500)
-            return
-        thread_id = get_active_thread_id(token, org_mode="GOV")
-        if not thread_id:
-            overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
-            return
+        try:
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            st = self.gov_store.load()
+            end_dt = datetime.datetime.now()
+            end_time_str = end_dt.strftime("%H:%M Uhr")
 
-        st = self.gov_store.load()
-        end_dt = datetime.datetime.now()
-        end_time_str = end_dt.strftime("%H:%M Uhr")
+            duration_str = "-"
+            updated_start = ""
+            summary_short = end_time_str
 
-        edited_ok = False
-        duration_str = "-"
-        summary_short = end_time_str
+            if st.get("active"):
+                start_epoch = float(st.get("start_epoch") or end_dt.timestamp())
+                duration_str = format_gov_duration(max(0.0, end_dt.timestamp() - start_epoch))
+                acts_str = format_gov_activities(st.get("activities", []))
+                updated_start = format_gov_start_message(
+                    date_str=st.get("date_str") or end_dt.strftime("%d.%m.%y"),
+                    start_time_str=st.get("start_time_str") or end_time_str,
+                    end_time_str=end_time_str,
+                    duration_str=duration_str,
+                    activities_str=acts_str,
+                    style_cfg=CONFIG.get("log_style"),
+                )
+                summary_short = f"{st.get('start_time_str', '').replace(' Uhr', '')}–{end_time_str} ({duration_str})"
 
-        if st.get("active") and st.get("start_msg_id"):
-            start_epoch = float(st.get("start_epoch") or end_dt.timestamp())
-            duration_str = format_gov_duration(max(0.0, end_dt.timestamp() - start_epoch))
-            acts_str = format_gov_activities(st.get("activities", []))
-            updated_start = format_gov_start_message(
-                date_str=st.get("date_str") or end_dt.strftime("%d.%m.%y"),
-                start_time_str=st.get("start_time_str") or end_time_str,
-                end_time_str=end_time_str,
-                duration_str=duration_str,
-                activities_str=acts_str,
-                style_cfg=CONFIG.get("log_style"),
-            )
-            edit_thread = st.get("thread_id") or thread_id
-            edited_ok, edit_err = edit_discord_message(token, edit_thread, st["start_msg_id"], updated_start)
-            if not edited_ok:
-                log(f"[GOV Edit START Warning] {edit_err}")
-            summary_short = f"{st.get('start_time_str', '').replace(' Uhr', '')}–{end_time_str} ({duration_str})"
+            if gov_cfg.get("local_only"):
+                clip_txt = updated_start or format_gov_end_message(CONFIG.get("log_style"))
+                overlay_signal.clipboard_copy_text.emit(clip_txt)
+                self.gov_store.end_shift(end_msg_id="", summary_text=summary_short)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV ENDE ({end_time_str}, {duration_str})")
+                    play_beep(1500, 100)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                overlay_signal.overlay_notify.emit(f"ENDE ({duration_str}) – fertiger START-Text kopiert!", 2300)
+                log(f"[GOV Local] Schicht beendet ({duration_str})")
+                return
 
-        end_msg = format_gov_end_message(CONFIG.get("log_style"))
-        file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
-        success, resp = send_to_discord(token, thread_id, end_msg, file_list)
-        if success:
-            end_msg_id = extract_discord_message_id(resp)
-            self.gov_store.end_shift(end_msg_id=end_msg_id, summary_text=summary_short)
-            try:
-                overlay_signal.bodycam_log_marker.emit(f"GOV ENDE ({end_time_str}, {duration_str})")
-            except Exception:
-                pass
-            try:
-                play_beep(1500, 100)
-                play_beep(2000, 160)
-            except Exception:
-                pass
-            overlay_signal.gov_shift_updated.emit()
-            if edited_ok:
-                overlay_signal.overlay_notify.emit(f"ENDE gepostet & START aktualisiert ({duration_str})!", 2100)
-            elif st.get("active"):
-                overlay_signal.overlay_notify.emit("ENDE gepostet (START-Post konnte nicht bearbeitet werden).", 2600)
+            file_list = [screenshot_path] if (screenshot_path and os.path.exists(screenshot_path)) else []
+            end_msg = format_gov_end_message(CONFIG.get("log_style"))
+            wh_url = gov_cfg.get("webhook_url", "")
+            edited_ok = False
+
+            if is_valid_discord_webhook_url(wh_url):
+                thread_opt = extract_thread_id(gov_cfg.get("thread_id", ""))
+                if st.get("active") and st.get("start_msg_id") and updated_start:
+                    edit_thread = st.get("thread_id") or thread_opt
+                    edited_ok, edit_err = edit_via_discord_webhook(wh_url, st["start_msg_id"], updated_start, thread_id=edit_thread)
+                    if not edited_ok:
+                        log(f"[GOV Webhook Edit START Warning] {edit_err}")
+                success, resp = send_via_discord_webhook(wh_url, end_msg, file_list, thread_id=thread_opt)
             else:
-                overlay_signal.overlay_notify.emit("ENDE gepostet (keine aktive START-Nachricht gefunden).", 2300)
-            log(f"[GOV] Schicht beendet: end_msg_id={end_msg_id}, edited_start={edited_ok}, duration={duration_str}")
-        else:
-            log(f"[GOV End Error] {resp}")
-            overlay_signal.overlay_notify.emit("Fehler beim Senden von ENDE.", 2600)
+                token = get_discord_token()
+                if not token:
+                    overlay_signal.overlay_notify.emit("Kein Discord Token / Webhook gefunden.", 2600)
+                    return
+                thread_id = get_active_thread_id(token, org_mode="GOV")
+                if not thread_id:
+                    overlay_signal.overlay_notify.emit("Kein GOV-Logbuch eingestellt!", 3000)
+                    return
+                if st.get("active") and st.get("start_msg_id") and updated_start:
+                    edit_thread = st.get("thread_id") or thread_id
+                    edited_ok, edit_err = edit_discord_message(token, edit_thread, st["start_msg_id"], updated_start)
+                    if not edited_ok:
+                        log(f"[GOV Edit START Warning] {edit_err}")
+                success, resp = send_to_discord(token, thread_id, end_msg, file_list)
+
+            if success:
+                end_msg_id = extract_discord_message_id(resp)
+                self.gov_store.end_shift(end_msg_id=end_msg_id, summary_text=summary_short)
+                try:
+                    overlay_signal.bodycam_log_marker.emit(f"GOV ENDE ({end_time_str}, {duration_str})")
+                except Exception:
+                    pass
+                try:
+                    play_beep(1500, 100)
+                    play_beep(2000, 160)
+                except Exception:
+                    pass
+                overlay_signal.gov_shift_updated.emit()
+                if edited_ok:
+                    overlay_signal.overlay_notify.emit(f"ENDE gepostet & START aktualisiert ({duration_str})!", 2100)
+                elif st.get("active"):
+                    overlay_signal.overlay_notify.emit("ENDE gepostet (START-Post konnte nicht bearbeitet werden).", 2600)
+                else:
+                    overlay_signal.overlay_notify.emit("ENDE gepostet (keine aktive START-Nachricht gefunden).", 2300)
+                log(f"[GOV] Schicht beendet: end_msg_id={end_msg_id}, edited_start={edited_ok}, duration={duration_str}")
+            else:
+                log(f"[GOV End Error] {resp}")
+                overlay_signal.overlay_notify.emit(format_discord_error_short(resp, "Fehler beim Senden von ENDE."), 3200)
+        finally:
+            self._is_sending = False
 
     def handle_overlay_notify(self, text, close_ms=0):
         self.show_notification(text)
@@ -3666,6 +3874,42 @@ class PDOverlayWindow(QWidget):
         threading.Thread(target=self._delete_last_log_async, daemon=True).start()
 
     def _delete_last_log_async(self):
+        if is_gov_mode():
+            gov_cfg = merge_gov_config(CONFIG.get("gov"))
+            wh_url = gov_cfg.get("webhook_url", "")
+            st = self.gov_store.load()
+            if gov_cfg.get("local_only"):
+                if st.get("active") and st.get("activities"):
+                    removed = st["activities"].pop()
+                    self.gov_store.save(st)
+                    overlay_signal.gov_shift_updated.emit()
+                    overlay_signal.overlay_notify.emit(f"Lokale Aktivität '{removed.get('name', '')}' entfernt.", 2000)
+                elif st.get("active"):
+                    self.gov_store.reset_shift()
+                    overlay_signal.gov_shift_updated.emit()
+                    overlay_signal.overlay_notify.emit("Lokale GOV-Schicht zurückgesetzt.", 2000)
+                else:
+                    overlay_signal.overlay_notify.emit("Kein lokaler GOV-Eintrag vorhanden.", 2000)
+                return
+            if is_valid_discord_webhook_url(wh_url) and st.get("last_msg_id"):
+                tid_opt = st.get("thread_id") or extract_thread_id(gov_cfg.get("thread_id", ""))
+                ok_d, err_d = delete_via_discord_webhook(wh_url, st["last_msg_id"], thread_id=tid_opt)
+                if ok_d:
+                    title_old = st.get("last_msg_title") or "Webhook-Log"
+                    sync_note = self.gov_store.remove_by_message_id(st["last_msg_id"])
+                    overlay_signal.gov_shift_updated.emit()
+                    try:
+                        play_beep(1200, 80)
+                        play_beep(700, 120)
+                    except Exception:
+                        pass
+                    extra = f" ({sync_note})" if sync_note else ""
+                    overlay_signal.overlay_notify.emit(f"'{title_old}' gelöscht{extra}.", 2200)
+                else:
+                    log(f"[GOV Webhook Delete Error] {err_d}")
+                    overlay_signal.overlay_notify.emit(format_discord_error_short(err_d, "Fehler beim Löschen."), 2800)
+                return
+
         success, info, deleted_id = delete_last_discord_log(return_msg_id=True)
         if success:
             extra_sync = ""
@@ -3684,7 +3928,7 @@ class PDOverlayWindow(QWidget):
             threading.Thread(target=self._fetch_stats_async, daemon=True).start()
         else:
             log(f"[Delete Log Error] {info}")
-            overlay_signal.overlay_notify.emit(f"Fehler: {info}", 2500)
+            overlay_signal.overlay_notify.emit(format_discord_error_short(info, f"Fehler: {info}"), 2800)
 
     def handle_send_summary(self):
         self.auto_timer.stop()
@@ -3763,8 +4007,7 @@ class PDOverlayWindow(QWidget):
             QTimer.singleShot(1500, self.close_overlay)
         else:
             log(f"[Upload Error] {resp}")
-            self.show_notification("Fehler beim Senden.")
-            QTimer.singleShot(2500, self.close_overlay)
+            overlay_signal.overlay_notify.emit(format_discord_error_short(resp, "Fehler beim Senden."), 3000)
 
     def show_notification(self, text):
         self.notify_label.setText(text)
@@ -3974,6 +4217,7 @@ def main():
     overlay_signal.update_stats.connect(overlay.update_stats_ui)
     overlay_signal.overlay_notify.connect(overlay.handle_overlay_notify)
     overlay_signal.gov_shift_updated.connect(overlay.refresh_gov_stats)
+    overlay_signal.clipboard_copy_text.connect(lambda txt: QApplication.clipboard().setText(txt))
 
     bodycam_controller = BodycamController(BASE_DIR, lambda: CONFIG, logger=log, beep_fn=play_beep)
     bodycam_request_store = DiscordRequestStore(BASE_DIR)
