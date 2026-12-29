@@ -1,12 +1,21 @@
-# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.1)
+# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.2)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.1)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.2)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **LSPD** und der **Regierung (GOV)** auf GrandRP (DE1). 
 
-Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **offiziellem Discord-Webhook-Modus (100 % bannfrei)** & optionalem **sicheren Lokal-/Zwischenablage-Modus**, automatischem **GOV Schicht-Log System (`START` / Aktivitäten / automatisches `START`-Edit bei `ENDE`)**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem vollwertigen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **Smart `Strg+V` Auto-Queue im Sicheren Lokal-Modus (0 % Bann-Risiko)**, **offiziellem Discord-Webhook-Modus**, automatischem **GOV Schicht-Log System**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem vollwertigen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+
+---
+
+## 🚀 Neu in Version 1.7.2
+
+* **⚡ Ultra-einfacher Sicherer Lokal-Modus (Smart `Strg+V` Auto-Queue – 0 % Bann-Risiko, keine Server-Rechte nötig):**
+  * **`[1] START` & Aktivitäten `[3]`–`[7]`:** Legt automatisch dein **Foto** in die Zwischenablage → du drückst in Discord **1× `Strg+V`** (Foto wird angehängt) → nach 0,3 Sekunden wechselt die Zwischenablage **vollautomatisch** auf den fertigen Text (`START / Datum / Dienstbeginn` oder Aktivitätsname) → einfach **nochmal `Strg+V` + `Enter`**!
+  * **`[2] ENDE` (3-Schritt-Auto-Queue):** `1× Strg+V` = **ENDE-Foto** → `2× Strg+V` = **`ENDE`** (+ Enter) → `3× Strg+V` = fertig aktualisierter **`START`-Text** mit `Dienstende`, ausgerechneter `Gesamtzeit` und allen `Aktivitäten` zum schnellen Bearbeiten deines ersten Posts!
+  * Inklusive kompakter schwebender **GOV Lokal-Paste-Leiste** mit Schrittanzeige (`Schritt 1/2 · Strg+V`) und 1-Klick-Buttons für jeden Schritt.
 
 ---
 

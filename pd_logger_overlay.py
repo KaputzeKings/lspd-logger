@@ -46,8 +46,9 @@ from gov_manager import (
     delete_via_discord_webhook
 )
 from font_manager import load_bundled_fonts, get_verified_ui_fonts, format_qss_font_family
+from gov_paste_hud import GovLocalPasteHUD
 
-CURRENT_VERSION = "1.7.1"
+CURRENT_VERSION = "1.7.2"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1135,6 +1136,8 @@ class OverlaySignal(QObject):
     overlay_notify = Signal(str, int)
     gov_shift_updated = Signal()
     clipboard_copy_text = Signal(str)
+    gov_paste_queue = Signal(str, list)
+    user_ctrl_v_pressed = Signal()
 
 overlay_signal = OverlaySignal()
 
@@ -3572,17 +3575,31 @@ class PDOverlayWindow(QWidget):
                 style_cfg=CONFIG.get("log_style"),
             )
 
-            # 1. Sicherer Lokal-Modus (0 % Bann-Risiko)
+            # 1. Sicherer Lokal-Modus (0 % Bann-Risiko – Smart Strg+V Auto-Queue für Foto + Text)
             if gov_cfg.get("local_only"):
                 self.gov_store.start_shift(thread_id="", start_msg_id="", now_dt=now_dt, via_webhook=False)
-                overlay_signal.clipboard_copy_text.emit(msg_text)
+                steps = []
+                if screenshot_path and os.path.exists(screenshot_path):
+                    steps.append({
+                        "kind": "image",
+                        "label": "START-Foto",
+                        "value": screenshot_path,
+                        "hint": "In Discord 1× Strg+V drücken → Foto wird eingefügt (START-Text wechselt automatisch danach!).",
+                    })
+                steps.append({
+                    "kind": "text",
+                    "label": "START-Text",
+                    "value": msg_text,
+                    "hint": "Foto drin! Jetzt nochmal Strg+V → START-Text einfügen & Enter drücken.",
+                })
+                overlay_signal.gov_paste_queue.emit(f"GOV START ({start_time_str})", steps)
                 try:
                     overlay_signal.bodycam_log_marker.emit(f"GOV START ({start_time_str})")
                     play_beep(1500, 100)
                 except Exception:
                     pass
                 overlay_signal.gov_shift_updated.emit()
-                overlay_signal.overlay_notify.emit(f"START ({start_time_str}) in Zwischenablage kopiert!", 2000)
+                overlay_signal.overlay_notify.emit(f"START bereit! In Discord 2× Strg+V (Foto → Text)", 1700)
                 log(f"[GOV Local] Schicht gestartet ({start_time_str})")
                 return
 
@@ -3644,14 +3661,28 @@ class PDOverlayWindow(QWidget):
 
             if gov_cfg.get("local_only"):
                 self.gov_store.add_activity(activity_name, msg_id="")
-                overlay_signal.clipboard_copy_text.emit(msg_text)
+                steps = []
+                if screenshot_path and os.path.exists(screenshot_path):
+                    steps.append({
+                        "kind": "image",
+                        "label": "Foto",
+                        "value": screenshot_path,
+                        "hint": f"In Discord 1× Strg+V drücken → Foto einfügen ('{activity_name}' folgt automatisch!).",
+                    })
+                steps.append({
+                    "kind": "text",
+                    "label": activity_name,
+                    "value": msg_text,
+                    "hint": f"Foto drin! Jetzt nochmal Strg+V → '{activity_name}' einfügen & Enter drücken.",
+                })
+                overlay_signal.gov_paste_queue.emit(f"GOV Aktivität: {activity_name}", steps)
                 try:
                     overlay_signal.bodycam_log_marker.emit(f"GOV: {activity_name}")
                     play_beep(1400, 90)
                 except Exception:
                     pass
                 overlay_signal.gov_shift_updated.emit()
-                overlay_signal.overlay_notify.emit(f"'{activity_name}' gezählt & kopiert!", 1800)
+                overlay_signal.overlay_notify.emit(f"'{activity_name}' bereit! In Discord 2× Strg+V (Foto → Text)", 1600)
                 log(f"[GOV Local] Aktivität erfasst: {activity_name}")
                 return
 
@@ -3728,8 +3759,29 @@ class PDOverlayWindow(QWidget):
                 summary_short = f"{st.get('start_time_str', '').replace(' Uhr', '')}–{end_time_str} ({duration_str})"
 
             if gov_cfg.get("local_only"):
-                clip_txt = updated_start or format_gov_end_message(CONFIG.get("log_style"))
-                overlay_signal.clipboard_copy_text.emit(clip_txt)
+                end_heading = format_gov_end_message(CONFIG.get("log_style"))
+                steps = []
+                if screenshot_path and os.path.exists(screenshot_path):
+                    steps.append({
+                        "kind": "image",
+                        "label": "ENDE-Foto",
+                        "value": screenshot_path,
+                        "hint": "Schritt 1: In Discord 1× Strg+V → ENDE-Foto einfügen!",
+                    })
+                steps.append({
+                    "kind": "text",
+                    "label": "ENDE-Titel",
+                    "value": end_heading,
+                    "hint": "Schritt 2: Nochmal Strg+V → 'ENDE' einfügen & Enter drücken!",
+                })
+                if updated_start:
+                    steps.append({
+                        "kind": "text",
+                        "label": "START-Edit",
+                        "value": updated_start,
+                        "hint": f"Schritt 3 ({duration_str}): Ersten START-Post bearbeiten → Strg+A, Strg+V & Enter!",
+                    })
+                overlay_signal.gov_paste_queue.emit(f"GOV ENDE ({duration_str})", steps)
                 self.gov_store.end_shift(end_msg_id="", summary_text=summary_short)
                 try:
                     overlay_signal.bodycam_log_marker.emit(f"GOV ENDE ({end_time_str}, {duration_str})")
@@ -3737,7 +3789,7 @@ class PDOverlayWindow(QWidget):
                 except Exception:
                     pass
                 overlay_signal.gov_shift_updated.emit()
-                overlay_signal.overlay_notify.emit(f"ENDE ({duration_str}) – fertiger START-Text kopiert!", 2300)
+                overlay_signal.overlay_notify.emit(f"ENDE ({duration_str}) bereit! Foto → ENDE → START-Edit", 2000)
                 log(f"[GOV Local] Schicht beendet ({duration_str})")
                 return
 
@@ -4147,6 +4199,17 @@ def start_keyboard_listener():
             else:
                 tracker.on_press(key, {})
 
+            # 1b. Passiver Strg+V-Listener für die Smart GOV Lokal-Paste-Queue
+            try:
+                is_ctrl_v = (
+                    (getattr(key, 'char', None) == '\x16')
+                    or (getattr(key, 'vk', None) == 0x56 and 'ctrl' in tracker.active_mods)
+                )
+                if is_ctrl_v:
+                    overlay_signal.user_ctrl_v_pressed.emit()
+            except Exception:
+                pass
+
             # 2. Bestehende Overlay-/F10-/F12-Hotkeys
             if hasattr(key, 'char') and key.char and not tracker.active_mods:
                 c = key.char.lower()
@@ -4223,6 +4286,11 @@ def main():
     bodycam_request_store = DiscordRequestStore(BASE_DIR)
     bodycam_toast = BodycamToastHUD()
     bodycam_rec_hud = BodycamRecHUD(bodycam_controller)
+    gov_paste_hud = GovLocalPasteHUD(beep_fn=play_beep)
+    overlay_signal.gov_paste_queue.connect(
+        lambda title, steps: gov_paste_hud.start_queue(title, steps, font_family=CONFIG.get("hud", {}).get("font_family", "Inter"))
+    )
+    overlay_signal.user_ctrl_v_pressed.connect(gov_paste_hud.on_user_ctrl_v)
 
     calc_overlay = GrandCalculatorOverlay(
         CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
