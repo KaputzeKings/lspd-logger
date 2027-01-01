@@ -110,6 +110,8 @@ def get_default_bodycam_config():
         "screenshot_delay_ms": 700,
         "rec_hud_mode": "always",
         "rec_hud_position": "Oben Links",
+        "rec_hud_custom_x": None,
+        "rec_hud_custom_y": None,
         "only_when_gta_running": True,
         "remind_if_inactive": True,
         "record_hotkey": "",
@@ -141,7 +143,8 @@ def merge_bodycam_config(loaded_bodycam):
         return cfg
     for k in ("enabled", "chat_key", "auto_screenshot", "paste_mode",
               "chat_open_delay_ms", "line_delay_ms", "screenshot_delay_ms",
-              "rec_hud_mode", "rec_hud_position", "only_when_gta_running",
+              "rec_hud_mode", "rec_hud_position", "rec_hud_custom_x", "rec_hud_custom_y",
+              "only_when_gta_running",
               "remind_if_inactive",
               "auto_toggle_recording", "recorder_preset", "recorder_process",
               "check_recorder_running", "video_dir", "request_channel_id",

@@ -1,12 +1,24 @@
-# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.4)
+# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.5)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.4)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.5)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **LSPD** und der **Regierung (GOV)** auf GrandRP (DE1). 
 
-Inklusive **LSPD- & GOV-Modus**, **integriertem GOVomat (`Ende` – Waffenschein-Prüfung, Beamter, Hausratsversicherung & Smart-Paste)**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **Smart `Strg+V` Auto-Queue im Sicheren Lokal-Modus (0 % Bann-Risiko)**, **offiziellem Discord-Webhook-Modus**, automatischem **GOV Schicht-Log System**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem blitzschnellen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+Inklusive **LSPD- & GOV-Modus**, **integriertem GOVomat (`Ende` – Waffenschein-Prüfung, Beamter, Hausratsversicherung & Smart-Paste)**, **1-Klick An/Aus-Schaltern für Makro- & GOVomat-Hotkeys**, **frei verschiebbarem Live-`● REC`-Mini-HUD**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **Smart `Strg+V` Auto-Queue im Sicheren Lokal-Modus (0 % Bann-Risiko)**, **offiziellem Discord-Webhook-Modus**, automatischem **GOV Schicht-Log System**, **Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem blitzschnellen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+
+---
+
+## 🚀 Neu in Version 1.7.5
+
+* **🎛️ 1-Klick An/Aus-Schalter für Makro- & GOVomat-Hotkeys:**
+  * **Bodycam-Makro-Hotkeys (`ALT+1`–`ALT+4`):** Jetzt jederzeit mit 1 Klick an- oder ausschaltbar — direkt im **F12 Bodycam-Tab (`Makro-Hotkeys: AN/AUS`)**, im **System-Tray → Bodycam-Makros** sowie unter *Einstellungen → Bodycam & Makros*.
+  * **GOVomat-Hotkeys (`Ende` & In-Game Tasten):** Ebenfalls jederzeit global per 1-Klick im **System-Tray (`GOVomat-Hotkeys aktiv`)** oder in den Einstellungen an- und ausschaltbar.
+* **🎯 Frei verschiebbares Aufnahme-Symbol (`● REC` / `BODYCAM AUS`):**
+  * Das Live-Aufnahme-Symbol (standardmäßig oben links) lässt sich jetzt **frei mit der Maus an jede beliebige Stelle auf dem Bildschirm verschieben** (auch auf Zweitmonitore!).
+  * Startbar über **F12 → Bodycam-Tab → `REC verschieben`**, über **System-Tray → Bodycam-Makros → `REC-Symbol frei verschieben (Maus)`** oder in den **Einstellungen → Bodycam & Makros**.
+  * Im Verschiebe-Modus einfach mit der Maus ziehen und mit **`✓ Fixieren`** (oder Rechtsklick / `ESC`) speichern — danach ist das Symbol sofort wieder 100 % Click-Through im Spiel. Position lässt sich jederzeit auf *Oben Links* zurücksetzen oder das Symbol direkt ausblenden.
 
 ---
 

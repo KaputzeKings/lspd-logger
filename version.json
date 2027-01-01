@@ -1,5 +1,5 @@
 {
-    "version": "1.7.4",
-    "changelog": "Update v1.7.4 - GOVomat vollstaendig & unveraendert integriert:\n- Der komplette GOVomat (Waffenschein Buerger mit 7-Fragen-Pruefung, Waffenschein Beamter, Hausratsversicherung, 2-Schritt Smart-Paste mit :ja:/:nein: Auto-Tab, Vorlagen-, Fragen-Editor & Verlauf) ist jetzt direkt im LSPD / GOV Log Assistent eingebaut.\n- Bedienung exakt wie gewohnt: Mit [Ende] jederzeit ein-/ausblenden (im passiven In-Game Modus per [7]/[8]/[9], [Enter]/[X]/[0], [F10] Einstellungen) oder ueber das System-Tray-Menue starten.\n- Eigener Datenordner (govomat_data/) fuer GOVomat-Einstellungen, Vorlagen, Fragen & Verlauf – keine Konflikte mit deiner Logger-config.json.",
-    "download_url": "https://github.com/KaputzeKings/lspd-logger/releases/download/v1.7.4/LSPD_Log_Assistent_Paket.zip"
+    "version": "1.7.5",
+    "changelog": "Update v1.7.5 - Makro-/GOVomat-Hotkeys An/Aus-Schalter & frei verschiebbares REC-Aufnahme-Symbol:\n- Bodycam-Makro-Hotkeys (ALT+1 bis ALT+4) lassen sich jetzt ueberall mit 1 Klick an- oder ausschalten (im F12 Bodycam-Tab, im System-Tray unter Bodycam-Makros & in den Einstellungen).\n- GOVomat-Hotkeys (Ende-Taste & In-Game Tasten) lassen sich ebenfalls global per 1-Klick im System-Tray oder in den Einstellungen an- und ausschalten.\n- Das REC-/Bodycam-Aufnahme-Symbol (oben links) laesst sich jetzt frei mit der Maus an jede beliebige Stelle auf dem Bildschirm verschieben (per Button in F12, in den Einstellungen oder im Tray unter Bodycam-Makros -> REC-Symbol frei verschieben), mit ✓ Fixieren speichern und jederzeit wieder auf Oben Links zuruecksetzen oder ausblenden.",
+    "download_url": "https://github.com/KaputzeKings/lspd-logger/releases/download/v1.7.5/LSPD_Log_Assistent_Paket.zip"
 }

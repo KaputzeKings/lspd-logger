@@ -232,6 +232,7 @@ class BodycamRecHUD(QWidget):
     Beendet die Bodycam-Schicht automatisch, sobald GrandRP / GTA V geschlossen wird.
     """
     sessionAutoEnded = Signal()
+    positionSaved = Signal(int, int)
 
     def __init__(self, controller):
         super().__init__()
@@ -245,6 +246,8 @@ class BodycamRecHUD(QWidget):
         self._gta_running = False
         self._gta_closed_since = 0.0
         self._bg_probe_running = False
+        self._drag_mode = False
+        self._drag_offset = None
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -298,17 +301,168 @@ class BodycamRecHUD(QWidget):
         self.extra_lbl = QLabel("")
         lay.addWidget(self.extra_lbl)
 
+        self.btn_lock_pos = QPushButton("✓ Fixieren")
+        self.btn_lock_pos.setCursor(Qt.PointingHandCursor)
+        self.btn_lock_pos.setStyleSheet("""
+            QPushButton {
+                background-color: #4bd4a3;
+                color: #0c0c0e;
+                border: none;
+                border-radius: 6px;
+                padding: 2px 8px;
+                font-size: 10px;
+                font-weight: 800;
+            }
+            QPushButton:hover { background-color: #34d399; }
+        """)
+        self.btn_lock_pos.setVisible(False)
+        self.btn_lock_pos.clicked.connect(lambda: self.set_drag_mode(False))
+        lay.addWidget(self.btn_lock_pos)
+
         outer.addWidget(self.pill)
+
+    def is_drag_mode(self):
+        return bool(self._drag_mode)
+
+    def _set_win32_clickthrough(self, clickthrough):
+        try:
+            hwnd = int(self.winId())
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOPMOST = 0x00000008
+            WS_EX_TOOLWINDOW = 0x00000080
+            HWND_TOPMOST = -1
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            SWP_FRAMECHANGED = 0x0020
+            old_style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if clickthrough:
+                new_style = old_style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+                flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            else:
+                new_style = (old_style & ~(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) | WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+                flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED
+            ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+            ctypes.windll.user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
+        except Exception:
+            pass
+
+    def set_drag_mode(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self._drag_mode:
+            if enabled:
+                self.show()
+                self.raise_()
+                self.activateWindow()
+            return
+
+        self._drag_mode = enabled
+        self._drag_offset = None
+
+        if enabled:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, False)
+            self.setFocusPolicy(Qt.StrongFocus)
+            self.setCursor(Qt.OpenHandCursor)
+
+            self.dot_lbl.setStyleSheet("background-color: #4bd4a3; border-radius: 4px; border: none;")
+            self.pill.setStyleSheet("""
+                QFrame#recPill {
+                    background-color: rgba(14, 22, 20, 245);
+                    border: 1.5px dashed #4bd4a3;
+                    border-radius: 10px;
+                }
+            """)
+            self.main_lbl.setText("REC-SYMBOL VERSCHIEBEN")
+            self.main_lbl.setStyleSheet("color: #4bd4a3; font-size: 11px; font-weight: 800; background: transparent; border: none;")
+            self.timer_lbl.setText("· Mit Maus ziehen")
+            self.timer_lbl.setStyleSheet("color: #d4d4d8; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+            self.timer_lbl.setVisible(True)
+            self.extra_lbl.setVisible(False)
+            self.btn_lock_pos.setVisible(True)
+            self.adjustSize()
+
+            # Falls noch nie positioniert oder außerhalb, sauber auf aktuelle Position setzen
+            bcfg = self.controller.get_bodycam_cfg()
+            self._reposition(bcfg.get("rec_hud_position", "Oben Links"), force=True)
+            self.show()
+            self._set_win32_clickthrough(False)
+            self.raise_()
+            self.activateWindow()
+        else:
+            saved_x, saved_y = int(self.x()), int(self.y())
+            self.btn_lock_pos.setVisible(False)
+            self.setCursor(Qt.ArrowCursor)
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            self.setFocusPolicy(Qt.NoFocus)
+            self._set_win32_clickthrough(True)
+            self.positionSaved.emit(saved_x, saved_y)
+            self.refresh_state()
+            self.adjustSize()
+
+    def mousePressEvent(self, event):
+        if not self._drag_mode:
+            super().mousePressEvent(event)
+            return
+        if event.button() == Qt.RightButton:
+            self.set_drag_mode(False)
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_mode and self._drag_offset is not None and (event.buttons() & Qt.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._drag_mode and event.button() == Qt.LeftButton:
+            self._drag_offset = None
+            self.setCursor(Qt.OpenHandCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if self._drag_mode and event.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
+            self.set_drag_mode(False)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def flash_inactive_warning(self, duration_sec=7.0):
         import time as _t
         self._warn_until = _t.time() + float(duration_sec)
         self.refresh_state()
 
-    def _reposition(self, pos_name):
+    def _reposition(self, pos_name, force=False):
+        if self._drag_mode and not force:
+            return
         screen = QApplication.primaryScreen()
         if not screen:
             return
+        bcfg = self.controller.get_bodycam_cfg()
+        cx = bcfg.get("rec_hud_custom_x")
+        cy = bcfg.get("rec_hud_custom_y")
+        if pos_name == "Benutzerdefiniert" and cx is not None and cy is not None:
+            try:
+                vgeo = screen.virtualGeometry()
+                nx = max(vgeo.x(), min(int(cx), vgeo.right() - max(40, self.width())))
+                ny = max(vgeo.y(), min(int(cy), vgeo.bottom() - max(24, self.height())))
+                self.move(nx, ny)
+                return
+            except Exception:
+                pass
         geo = screen.availableGeometry()
         m_x, m_y = 18, 18
         w, h = self.width(), self.height()
@@ -363,6 +517,8 @@ class BodycamRecHUD(QWidget):
         threading.Thread(target=_worker, daemon=True).start()
 
     def refresh_state(self, force_probe=False):
+        if self._drag_mode:
+            return
         import time as _t
         now_t = _t.time()
         bcfg = self.controller.get_bodycam_cfg()
@@ -1260,6 +1416,8 @@ class BodycamTabWidget(QWidget):
     triggerMacroRequested = Signal(str)
     openSettingsRequested = Signal()
     openRequestDialogRequested = Signal()
+    toggleMacroHotkeysRequested = Signal()
+    toggleRecHudDragRequested = Signal()
     _recStatusReady = Signal(object)
 
     def __init__(self, controller, theme_data, parent=None):
@@ -1340,6 +1498,18 @@ class BodycamTabWidget(QWidget):
         self.btn_open_folder.setCursor(Qt.PointingHandCursor)
         self.btn_open_folder.clicked.connect(lambda: _reveal_in_explorer(self.store.screenshots_dir))
         top_lay.addWidget(self.btn_open_folder)
+
+        self.btn_toggle_hotkeys = QPushButton("Hotkeys: AN")
+        self.btn_toggle_hotkeys.setCursor(Qt.PointingHandCursor)
+        self.btn_toggle_hotkeys.setToolTip("Schaltet alle Bodycam-Makro-Hotkeys (z. B. ALT+1 bis ALT+4) global an oder aus")
+        self.btn_toggle_hotkeys.clicked.connect(self.toggleMacroHotkeysRequested.emit)
+        top_lay.addWidget(self.btn_toggle_hotkeys)
+
+        self.btn_move_rec_hud = QPushButton("REC verschieben")
+        self.btn_move_rec_hud.setCursor(Qt.PointingHandCursor)
+        self.btn_move_rec_hud.setToolTip("REC-Aufnahme-Symbol mit der Maus frei auf dem Bildschirm verschieben")
+        self.btn_move_rec_hud.clicked.connect(self.toggleRecHudDragRequested.emit)
+        top_lay.addWidget(self.btn_move_rec_hud)
 
         self.btn_open_settings = QPushButton("Hotkeys && Makros")
         self.btn_open_settings.setCursor(Qt.PointingHandCursor)
@@ -1537,7 +1707,9 @@ class BodycamTabWidget(QWidget):
         self.btn_copy_timeline.setStyleSheet(toolbar_btn_css)
         self.btn_manual_ss.setStyleSheet(toolbar_btn_css)
         self.btn_open_folder.setStyleSheet(toolbar_btn_css)
+        self.btn_move_rec_hud.setStyleSheet(toolbar_btn_css)
         self.btn_open_settings.setStyleSheet(toolbar_btn_css)
+        self._update_hotkeys_toggle_button()
 
         self.search_input.setStyleSheet(f"""
             QLineEdit {{
@@ -1651,7 +1823,42 @@ class BodycamTabWidget(QWidget):
                     }}
                 """)
 
+    def _update_hotkeys_toggle_button(self):
+        if not hasattr(self, "btn_toggle_hotkeys"):
+            return
+        bcfg = self.controller.get_bodycam_cfg()
+        on = bool(bcfg.get("enabled", True))
+        if on:
+            self.btn_toggle_hotkeys.setText("Makro-Hotkeys: AN")
+            self.btn_toggle_hotkeys.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(75, 212, 163, 0.14);
+                    color: #4bd4a3;
+                    border: 1px solid rgba(75, 212, 163, 0.45);
+                    border-radius: 7px;
+                    padding: 5px 10px;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+                QPushButton:hover { background-color: rgba(75, 212, 163, 0.25); color: #ffffff; }
+            """)
+        else:
+            self.btn_toggle_hotkeys.setText("Makro-Hotkeys: AUS")
+            self.btn_toggle_hotkeys.setStyleSheet("""
+                QPushButton {
+                    background-color: rgba(239, 68, 68, 0.14);
+                    color: #f87171;
+                    border: 1px solid rgba(239, 68, 68, 0.45);
+                    border-radius: 7px;
+                    padding: 5px 10px;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+                QPushButton:hover { background-color: rgba(239, 68, 68, 0.25); color: #ffffff; }
+            """)
+
     def refresh_action_metadata(self):
+        self._update_hotkeys_toggle_button()
         bcfg = self.controller.get_bodycam_cfg()
         hotkeys = bcfg.get("hotkeys", {})
         macros_map = bcfg.get("macros", {})

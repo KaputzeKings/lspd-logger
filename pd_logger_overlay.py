@@ -58,7 +58,7 @@ from govomat_core import (
 )
 from settings_dialog import HOTKEY_DISPLAY as GOVOMAT_HOTKEY_DISPLAY
 
-CURRENT_VERSION = "1.7.4"
+CURRENT_VERSION = "1.7.5"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -1148,6 +1148,8 @@ class OverlaySignal(QObject):
     clipboard_copy_text = Signal(str)
     gov_paste_queue = Signal(str, list)
     user_ctrl_v_pressed = Signal()
+    toggle_rec_hud_drag = Signal()
+    reset_rec_hud_pos = Signal()
 
 overlay_signal = OverlaySignal()
 
@@ -2199,9 +2201,13 @@ class SetupDialog(QDialog):
 
         # Card 1: Automatisierung & Chat-Timing
         cbc1, cbc1_lay = self._create_card("Bodycam-Automatisierung", "Chat-Makros & Auto-Screenshot")
-        self.cb_bc_enabled = QCheckBox("Bodycam-Hotkeys global aktivieren (sendet Makros per Knopfdruck in den Chat)")
+        self.cb_bc_enabled = QCheckBox("Bodycam-Makro-Hotkeys global aktivieren (ALT+1 bis ALT+4 für Chat-Makros)")
         self.cb_bc_enabled.setChecked(bool(bcfg.get("enabled", True)))
         cbc1_lay.addWidget(self.cb_bc_enabled)
+
+        self.cb_govomat_hotkeys = QCheckBox("GOVomat-Hotkeys global aktivieren (Ende-Taste && In-Game Tasten 7/8/9)")
+        self.cb_govomat_hotkeys.setChecked(bool(CONFIG.get("govomat_hotkeys_enabled", True)))
+        cbc1_lay.addWidget(self.cb_govomat_hotkeys)
 
         self.cb_bc_auto_ss = QCheckBox("Automatischen Nachweis-Screenshot nach jedem Makro in der Bodycam-Galerie speichern")
         self.cb_bc_auto_ss.setChecked(bool(bcfg.get("auto_screenshot", True)))
@@ -2268,10 +2274,24 @@ class SetupDialog(QDialog):
 
         rec_row1.addWidget(QLabel("Position:"))
         self.bc_rec_pos = QComboBox()
-        self.bc_rec_pos.addItems(["Oben Links", "Oben Rechts", "Oben Mitte", "Unten Links", "Unten Rechts"])
+        self.bc_rec_pos.addItems(["Oben Links", "Oben Rechts", "Oben Mitte", "Unten Links", "Unten Rechts", "Benutzerdefiniert"])
         self.bc_rec_pos.setCurrentText(bcfg.get("rec_hud_position", "Oben Links"))
         rec_row1.addWidget(self.bc_rec_pos, 1)
         cbc_rec_lay.addLayout(rec_row1)
+
+        rec_pos_row = QHBoxLayout()
+        rec_pos_row.setSpacing(8)
+        self.btn_bc_drag_hud = QPushButton("REC-Symbol mit Maus frei verschieben")
+        self.btn_bc_drag_hud.setCursor(Qt.PointingHandCursor)
+        self.btn_bc_drag_hud.setToolTip("Blendet das Aufnahme-Symbol sofort verschiebbar ein – einfach an deine Wunschstelle ziehen und mit ✓ Fixieren speichern")
+        self.btn_bc_drag_hud.clicked.connect(lambda: (self.bc_rec_pos.setCurrentText("Benutzerdefiniert"), overlay_signal.toggle_rec_hud_drag.emit()))
+        rec_pos_row.addWidget(self.btn_bc_drag_hud, 2)
+
+        self.btn_bc_reset_pos = QPushButton("↺ Position zurücksetzen")
+        self.btn_bc_reset_pos.setCursor(Qt.PointingHandCursor)
+        self.btn_bc_reset_pos.clicked.connect(lambda: (self.bc_rec_pos.setCurrentText("Oben Links"), overlay_signal.reset_rec_hud_pos.emit()))
+        rec_pos_row.addWidget(self.btn_bc_reset_pos, 1)
+        cbc_rec_lay.addLayout(rec_pos_row)
 
         self.cb_bc_only_gta = QCheckBox("REC-HUD && Bodycam-Makros NUR anzeigen/aktivieren, wenn GrandRP / GTA V läuft")
         self.cb_bc_only_gta.setChecked(bool(bcfg.get("only_when_gta_running", True)))
@@ -2588,6 +2608,8 @@ class SetupDialog(QDialog):
         defaults = get_default_bodycam_config()
         if hasattr(self, 'cb_bc_enabled'):
             self.cb_bc_enabled.setChecked(True)
+            if hasattr(self, 'cb_govomat_hotkeys'):
+                self.cb_govomat_hotkeys.setChecked(True)
             self.cb_bc_auto_ss.setChecked(True)
             self.cb_bc_paste_mode.setChecked(True)
             self.bc_chat_key.setText("T")
@@ -2864,6 +2886,10 @@ class SetupDialog(QDialog):
             chat_k = normalize_hotkey_str(self.bc_chat_key.text().strip() or "t")
             chat_k = chat_k.split("+")[-1] if chat_k else "t"
 
+            prev_bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+            sel_rec_pos = self.bc_rec_pos.currentText() if hasattr(self, 'bc_rec_pos') else "Oben Links"
+            CONFIG["govomat_hotkeys_enabled"] = bool(self.cb_govomat_hotkeys.isChecked()) if hasattr(self, 'cb_govomat_hotkeys') else True
+
             CONFIG["bodycam"] = {
                 "enabled": self.cb_bc_enabled.isChecked(),
                 "chat_key": chat_k,
@@ -2873,7 +2899,9 @@ class SetupDialog(QDialog):
                 "line_delay_ms": _safe_int(self.bc_line_delay.text(), 650, 150, 4000),
                 "screenshot_delay_ms": _safe_int(self.bc_ss_delay.text(), 700, 150, 4000),
                 "rec_hud_mode": self.bc_rec_mode.currentData() if hasattr(self, 'bc_rec_mode') else "always",
-                "rec_hud_position": self.bc_rec_pos.currentText() if hasattr(self, 'bc_rec_pos') else "Oben Links",
+                "rec_hud_position": sel_rec_pos,
+                "rec_hud_custom_x": prev_bcfg.get("rec_hud_custom_x") if sel_rec_pos == "Benutzerdefiniert" else None,
+                "rec_hud_custom_y": prev_bcfg.get("rec_hud_custom_y") if sel_rec_pos == "Benutzerdefiniert" else None,
                 "only_when_gta_running": self.cb_bc_only_gta.isChecked() if hasattr(self, 'cb_bc_only_gta') else True,
                 "remind_if_inactive": self.cb_bc_remind.isChecked() if hasattr(self, 'cb_bc_remind') else True,
                 "record_hotkey": self.bc_record_hotkey_btn.hotkey() if hasattr(self, 'bc_record_hotkey_btn') else "",
@@ -4313,14 +4341,43 @@ def main():
     govomat_signals.ctrl_v_pressed.connect(govomat_hud.paste_hud.on_user_ctrl_v)
     govomat_signals.passive_key_pressed.connect(govomat_hud.handle_passive_key)
     govomat_listener = GovomatHotkeyListener(
-        hotkey_getter=lambda: govomat_hud.config.get("toggle_hotkey", "end"),
+        hotkey_getter=lambda: (govomat_hud.config.get("toggle_hotkey", "end") if CONFIG.get("govomat_hotkeys_enabled", True) else "__disabled__"),
         paste_active_getter=govomat_hud.paste_hud.is_queue_active,
         signals=govomat_signals,
-        passive_active_getter=lambda: govomat_hud.isVisible() and govomat_hud.is_passive_mode(),
+        passive_active_getter=lambda: bool(CONFIG.get("govomat_hotkeys_enabled", True)) and govomat_hud.isVisible() and govomat_hud.is_passive_mode(),
     )
     govomat_listener.start()
     app.aboutToQuit.connect(govomat_listener.stop)
     app._govomat_refs = (govomat_hud, govomat_listener, govomat_signals)
+
+    def _on_rec_hud_position_saved(x, y):
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+        bcfg["rec_hud_position"] = "Benutzerdefiniert"
+        bcfg["rec_hud_custom_x"] = int(x)
+        bcfg["rec_hud_custom_y"] = int(y)
+        CONFIG["bodycam"] = bcfg
+        save_config(CONFIG)
+        bodycam_toast.show_toast("REC-Position gespeichert", f"Aufnahme-Symbol bei ({x}, {y}) fixiert.", "#4bd4a3", 2400)
+
+    bodycam_rec_hud.positionSaved.connect(_on_rec_hud_position_saved)
+
+    def toggle_rec_hud_drag_mode():
+        bodycam_rec_hud.set_drag_mode(not bodycam_rec_hud.is_drag_mode())
+
+    def reset_rec_hud_position():
+        if bodycam_rec_hud.is_drag_mode():
+            bodycam_rec_hud.set_drag_mode(False)
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+        bcfg["rec_hud_position"] = "Oben Links"
+        bcfg["rec_hud_custom_x"] = None
+        bcfg["rec_hud_custom_y"] = None
+        CONFIG["bodycam"] = bcfg
+        save_config(CONFIG)
+        bodycam_rec_hud.refresh_state()
+        bodycam_toast.show_toast("REC-Position zurückgesetzt", "Aufnahme-Symbol wieder auf Oben Links.", "#5ea2ef", 2200)
+
+    overlay_signal.toggle_rec_hud_drag.connect(toggle_rec_hud_drag_mode)
+    overlay_signal.reset_rec_hud_pos.connect(reset_rec_hud_position)
 
     calc_overlay = GrandCalculatorOverlay(
         CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
@@ -4742,21 +4799,89 @@ def main():
     act_govomat_toggle.triggered.connect(govomat_hud.toggle_visibility)
     tray_menu.addAction(act_govomat_toggle)
 
+    def toggle_govomat_hotkeys_tray():
+        new_val = not bool(CONFIG.get("govomat_hotkeys_enabled", True))
+        CONFIG["govomat_hotkeys_enabled"] = new_val
+        save_config(CONFIG)
+        act_govomat_hotkeys.setChecked(new_val)
+        bodycam_toast.show_toast(
+            "GOVomat-Hotkeys",
+            "Aktiviert (Ende & In-Game Tasten sind AN)" if new_val else "Deaktiviert (Ende & In-Game Tasten sind AUS)",
+            "#4bd4a3" if new_val else "#ef4444",
+            2400
+        )
+
+    act_govomat_hotkeys = QAction(f"GOVomat-Hotkeys aktiv ({govomat_hk_disp})", tray_menu)
+    act_govomat_hotkeys.setCheckable(True)
+    act_govomat_hotkeys.setChecked(bool(CONFIG.get("govomat_hotkeys_enabled", True)))
+    act_govomat_hotkeys.triggered.connect(toggle_govomat_hotkeys_tray)
+    tray_menu.addAction(act_govomat_hotkeys)
+
     def open_govomat_settings_from_tray():
         if not govomat_hud.isVisible():
             govomat_hud.show_passive_safe()
         govomat_hud.open_settings()
         hk_now = str(govomat_hud.config.get("toggle_hotkey", "end")).lower()
-        act_govomat_toggle.setText(
-            f"GOVomat öffnen / ausblenden ({GOVOMAT_HOTKEY_DISPLAY.get(hk_now, hk_now.upper())})"
-        )
+        hk_d = GOVOMAT_HOTKEY_DISPLAY.get(hk_now, hk_now.upper())
+        act_govomat_toggle.setText(f"GOVomat öffnen / ausblenden ({hk_d})")
+        act_govomat_hotkeys.setText(f"GOVomat-Hotkeys aktiv ({hk_d})")
 
     act_govomat_settings = QAction("GOVomat Einstellungen & Vorlagen", tray_menu)
     act_govomat_settings.triggered.connect(open_govomat_settings_from_tray)
     tray_menu.addAction(act_govomat_settings)
 
+    def toggle_bc_macro_hotkeys():
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+        new_val = not bool(bcfg.get("enabled", True))
+        bcfg["enabled"] = new_val
+        CONFIG["bodycam"] = bcfg
+        save_config(CONFIG)
+        act_bc_hotkeys_enabled.setChecked(new_val)
+        calc_overlay.refresh_bodycam_gallery()
+        bodycam_toast.show_toast(
+            "Bodycam-Makro-Hotkeys",
+            "Aktiviert (ALT+1 bis ALT+4 sind AN)" if new_val else "Deaktiviert (ALT+1 bis ALT+4 sind AUS)",
+            "#4bd4a3" if new_val else "#ef4444",
+            2400
+        )
+
+    def toggle_rec_hud_visible():
+        bcfg = merge_bodycam_config(CONFIG.get("bodycam"))
+        cur_m = bcfg.get("rec_hud_mode", "always")
+        new_m = "off" if cur_m != "off" else "always"
+        bcfg["rec_hud_mode"] = new_m
+        CONFIG["bodycam"] = bcfg
+        save_config(CONFIG)
+        act_bc_rec_visible.setChecked(new_m != "off")
+        bodycam_rec_hud.refresh_state()
+
+    calc_overlay.toggleBodycamHotkeysRequested.connect(toggle_bc_macro_hotkeys)
+    calc_overlay.toggleRecHudDragRequested.connect(toggle_rec_hud_drag_mode)
+
     bc_submenu = QMenu("Bodycam-Makros", tray_menu)
     bc_submenu.setStyleSheet(tray_menu.styleSheet())
+
+    act_bc_hotkeys_enabled = QAction("Makro-Hotkeys aktiv (ALT+1–4)", bc_submenu)
+    act_bc_hotkeys_enabled.setCheckable(True)
+    act_bc_hotkeys_enabled.setChecked(bool(merge_bodycam_config(CONFIG.get("bodycam")).get("enabled", True)))
+    act_bc_hotkeys_enabled.triggered.connect(toggle_bc_macro_hotkeys)
+    bc_submenu.addAction(act_bc_hotkeys_enabled)
+
+    act_bc_move_rec = QAction("REC-Symbol frei verschieben (Maus)", bc_submenu)
+    act_bc_move_rec.triggered.connect(toggle_rec_hud_drag_mode)
+    bc_submenu.addAction(act_bc_move_rec)
+
+    act_bc_reset_rec = QAction("REC-Symbol Position zurücksetzen (Oben Links)", bc_submenu)
+    act_bc_reset_rec.triggered.connect(reset_rec_hud_position)
+    bc_submenu.addAction(act_bc_reset_rec)
+
+    act_bc_rec_visible = QAction("REC-Symbol anzeigen", bc_submenu)
+    act_bc_rec_visible.setCheckable(True)
+    act_bc_rec_visible.setChecked(merge_bodycam_config(CONFIG.get("bodycam")).get("rec_hud_mode", "always") != "off")
+    act_bc_rec_visible.triggered.connect(toggle_rec_hud_visible)
+    bc_submenu.addAction(act_bc_rec_visible)
+
+    bc_submenu.addSeparator()
     bc_tray_actions = {}
     for ak in BODYCAM_ACTION_ORDER:
         meta = BODYCAM_ACTIONS[ak]
@@ -4782,6 +4907,9 @@ def main():
         hks = bcfg.get("hotkeys", {})
         gal_hk = format_hotkey_display(hks.get("open_gallery", "alt+g"))
         act_bodycam_gal.setText(f"Bodycam-Galerie öffnen ({gal_hk})")
+        act_bc_hotkeys_enabled.setChecked(bool(bcfg.get("enabled", True)))
+        act_bc_rec_visible.setChecked(bcfg.get("rec_hud_mode", "always") != "off")
+        act_govomat_hotkeys.setChecked(bool(CONFIG.get("govomat_hotkeys_enabled", True)))
         for ak, action_item in bc_tray_actions.items():
             meta = BODYCAM_ACTIONS[ak]
             hk_disp = format_hotkey_display(hks.get(ak, meta["default_hotkey"]))

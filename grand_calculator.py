@@ -884,6 +884,8 @@ class GrandCalculatorOverlay(QWidget):
     bodycamActionRequested = Signal(str)
     openBodycamSettingsRequested = Signal()
     openBodycamRequestsRequested = Signal()
+    toggleBodycamHotkeysRequested = Signal()
+    toggleRecHudDragRequested = Signal()
 
     def __init__(self, theme_name=None, parent=None, bodycam_controller=None, org_mode="LSPD", font_family="Inter"):
         super().__init__(parent)
@@ -1248,6 +1250,8 @@ class GrandCalculatorOverlay(QWidget):
             self.bodycam_tab.triggerMacroRequested.connect(self._on_bodycam_ui_action)
             self.bodycam_tab.openSettingsRequested.connect(self.openBodycamSettingsRequested.emit)
             self.bodycam_tab.openRequestDialogRequested.connect(self.openBodycamRequestsRequested.emit)
+            self.bodycam_tab.toggleMacroHotkeysRequested.connect(self.toggleBodycamHotkeysRequested.emit)
+            self.bodycam_tab.toggleRecHudDragRequested.connect(self.toggleRecHudDragRequested.emit)
             self.tabs.addTab(self.bodycam_tab, "Bodycam && Galerie")
 
         self.setup_bussgeld_tab()
