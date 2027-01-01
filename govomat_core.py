@@ -98,15 +98,15 @@ DEFAULT_TEMPLATES: dict[str, dict[str, str]] = {
     },
     "waffenschein_zivilist_bestanden": {
         "title": "{name} | {id}",
-        "body": "**Datum:** {datum}\n**Relation:** {relation}\n**Ergebnis:** :ja:",
+        "body": "**Datum:** {datum}\n**Relation:** {relation}\n**Ergebnis:** <:Ja:1238020199350013974>",
     },
     "waffenschein_zivilist_nicht_bestanden": {
         "title": "{name} | {id}",
-        "body": "**Datum:** {datum}\n**Relation:** {relation}\n**Ergebnis:** :nein:",
+        "body": "**Datum:** {datum}\n**Relation:** {relation}\n**Ergebnis:** <:Nein:1238020314336596049>",
     },
     "waffenschein_beamter": {
         "title": "{name} | {id}",
-        "body": "**Datum:** {datum}\n**Relation:** Beamter [{organisation}]\n**Ergebnis:** :ja:",
+        "body": "**Datum:** {datum}\n**Relation:** Beamter [{organisation}]\n**Ergebnis:** <:Ja:1238020199350013974>",
     },
 }
 
@@ -636,7 +636,7 @@ class ExamSession:
             "mittel_total": mittel_total,
             "ko_status": self.ko_status_str(),
             "ergebnis": "Bestanden" if self.is_passed() else "Nicht bestanden",
-            "ergebnis_emoji": ":ja:" if self.is_passed() else ":nein:",
+            "ergebnis_emoji": "<:Ja:1238020199350013974>" if self.is_passed() else "<:Nein:1238020314336596049>",
             "nachweise": "",
             "pruefer": str(examiner_name or "").strip(),
         }
