@@ -1,12 +1,26 @@
-# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.3)
+# 👮‍♂️ LSPD / GOV Log Assistent (v1.7.4)
 
-[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.3)](https://github.com/KaputzeKings/lspd-logger/releases)
+[![GitHub Release](https://img.shields.io/github/v/release/KaputzeKings/lspd-logger?color=4bd4a3&label=Version%201.7.4)](https://github.com/KaputzeKings/lspd-logger/releases)
 [![GrandRP DE1](https://img.shields.io/badge/GrandRP-DE1-blue.svg)](https://gta5grand.com)
 [![Platform](https://img.shields.io/badge/Plattform-Windows-0078d7.svg)](https://microsoft.com)
 
 Ein leistungsstarkes, automatisiertes **Logging-, Bodycam-, Auswertungs- und Dienst-Tool** für Beamte des **LSPD** und der **Regierung (GOV)** auf GrandRP (DE1). 
 
-Inklusive **LSPD- & GOV-Modus**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **Smart `Strg+V` Auto-Queue im Sicheren Lokal-Modus (0 % Bann-Risiko)**, **offiziellem Discord-Webhook-Modus**, automatischem **GOV Schicht-Log System**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem blitzschnellen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+Inklusive **LSPD- & GOV-Modus**, **integriertem GOVomat (`Ende` – Waffenschein-Prüfung, Beamter, Hausratsversicherung & Smart-Paste)**, Echtzeit-HUD mit **100 geprüften fehlerfreien Schriftarten**, **Smart `Strg+V` Auto-Queue im Sicheren Lokal-Modus (0 % Bann-Risiko)**, **offiziellem Discord-Webhook-Modus**, automatischem **GOV Schicht-Log System**, **Live-`● REC`-Mini-HUD, Bodycam-Makros, Bodycam-Anforderungs-Assistent (Video-Skip ±3 Min. & 1-Klick Makro-Upload)** sowie im LSPD-Modus dem blitzschnellen **Dienst-Rechner (F12)** & **Teleprompter (F10)**.
+
+---
+
+## 🚀 Neu in Version 1.7.4
+
+* **🏛️ GOVomat 1:1 unverändert im LSPD / GOV Log Assistent integriert:**
+  * Der komplette **GOVomat** läuft jetzt direkt mit in einer einzigen App — kein separates Starten mehr nötig!
+  * **100 % unverändertes Original-Design & Verhalten:**
+    * **Waffenschein – Bürger:** Name, ID & Datum → interaktive 7-Fragen-Prüfung (4 Pflicht, 2 Mittel, 1 K.O.) im In-Game-Modus über `[7]` / `[8]` / `[9]`, `[Enter]` (Richtig), `[X]` (Falsch), `[0]` (Andere Frage).
+    * **Waffenschein – Beamter:** Name, ID & Organisations-Auswahl (ohne Prüfungsfragen).
+    * **Hausratsversicherung:** Name, ID, Datum & Hausnummer mit Live-Vorschau.
+    * **Smart-Paste (`Strg+V`):** Kopiert automatisch erst den **Forum-Titel**, wechselt nach `Strg+V` auf die **Nachricht** und ergänzt `:ja`/`:nein` + `Tab` automatisch.
+  * **Bedienung:** Jederzeit über die Taste **`Ende`** ein-/ausblenden (Hotkey in den GOVomat-Einstellungen anpassbar) oder direkt über das **System-Tray-Menü** (*GOVomat öffnen / ausblenden* & *GOVomat Einstellungen & Vorlagen*).
+  * Eigener Datenordner `govomat_data/` für deine GOVomat-Vorlagen, Prüfungsfragen & Verlauf (sauber getrennt von `config.json`).
 
 ---
 

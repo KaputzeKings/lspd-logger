@@ -47,8 +47,18 @@ from gov_manager import (
 )
 from font_manager import load_bundled_fonts, get_verified_ui_fonts, format_qss_font_family
 from gov_paste_hud import GovLocalPasteHUD
+from govomat import (
+    GovomatHUD,
+    GlobalHotkeySignals as GovomatHotkeySignals,
+    GlobalHotkeyListener as GovomatHotkeyListener,
+)
+from govomat_core import (
+    DataStore as GovomatDataStore,
+    HistoryStore as GovomatHistoryStore,
+)
+from settings_dialog import HOTKEY_DISPLAY as GOVOMAT_HOTKEY_DISPLAY
 
-CURRENT_VERSION = "1.7.3"
+CURRENT_VERSION = "1.7.4"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -4292,6 +4302,26 @@ def main():
     )
     overlay_signal.user_ctrl_v_pressed.connect(gov_paste_hud.on_user_ctrl_v)
 
+    # Integrierter GOVomat (100 % unveränderter Original-Code, eigener Datenordner govomat_data)
+    govomat_data_dir = os.path.join(BASE_DIR, "govomat_data")
+    govomat_hud = GovomatHUD(
+        data_store=GovomatDataStore(govomat_data_dir),
+        history_store=GovomatHistoryStore(govomat_data_dir),
+    )
+    govomat_signals = GovomatHotkeySignals()
+    govomat_signals.toggle_requested.connect(govomat_hud.toggle_visibility)
+    govomat_signals.ctrl_v_pressed.connect(govomat_hud.paste_hud.on_user_ctrl_v)
+    govomat_signals.passive_key_pressed.connect(govomat_hud.handle_passive_key)
+    govomat_listener = GovomatHotkeyListener(
+        hotkey_getter=lambda: govomat_hud.config.get("toggle_hotkey", "end"),
+        paste_active_getter=govomat_hud.paste_hud.is_queue_active,
+        signals=govomat_signals,
+        passive_active_getter=lambda: govomat_hud.isVisible() and govomat_hud.is_passive_mode(),
+    )
+    govomat_listener.start()
+    app.aboutToQuit.connect(govomat_listener.stop)
+    app._govomat_refs = (govomat_hud, govomat_listener, govomat_signals)
+
     calc_overlay = GrandCalculatorOverlay(
         CONFIG.get("calc_theme", "Grandkasten Cyberpunk"),
         bodycam_controller=bodycam_controller,
@@ -4526,6 +4556,8 @@ def main():
     def toggle_prompter_hud():
         if is_gov_mode():
             return
+        if govomat_hud.isVisible() and govomat_hud.is_passive_mode():
+            return
         log("[Prompter] toggle_prompter_hud getriggert")
         try:
             if hasattr(calc_overlay, 'toggle_floating_prompter'):
@@ -4701,6 +4733,27 @@ def main():
     act_bodycam_gal = QAction("Bodycam-Galerie öffnen", tray_menu)
     act_bodycam_gal.triggered.connect(lambda: calc_overlay.show_bodycam_gallery(toggle=False))
     tray_menu.addAction(act_bodycam_gal)
+
+    govomat_hk_disp = GOVOMAT_HOTKEY_DISPLAY.get(
+        str(govomat_hud.config.get("toggle_hotkey", "end")).lower(),
+        str(govomat_hud.config.get("toggle_hotkey", "end")).upper(),
+    )
+    act_govomat_toggle = QAction(f"GOVomat öffnen / ausblenden ({govomat_hk_disp})", tray_menu)
+    act_govomat_toggle.triggered.connect(govomat_hud.toggle_visibility)
+    tray_menu.addAction(act_govomat_toggle)
+
+    def open_govomat_settings_from_tray():
+        if not govomat_hud.isVisible():
+            govomat_hud.show_passive_safe()
+        govomat_hud.open_settings()
+        hk_now = str(govomat_hud.config.get("toggle_hotkey", "end")).lower()
+        act_govomat_toggle.setText(
+            f"GOVomat öffnen / ausblenden ({GOVOMAT_HOTKEY_DISPLAY.get(hk_now, hk_now.upper())})"
+        )
+
+    act_govomat_settings = QAction("GOVomat Einstellungen & Vorlagen", tray_menu)
+    act_govomat_settings.triggered.connect(open_govomat_settings_from_tray)
+    tray_menu.addAction(act_govomat_settings)
 
     bc_submenu = QMenu("Bodycam-Makros", tray_menu)
     bc_submenu.setStyleSheet(tray_menu.styleSheet())
