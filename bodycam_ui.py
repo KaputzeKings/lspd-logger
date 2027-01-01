@@ -1,6 +1,7 @@
 import os
 import ctypes
 import subprocess
+import threading
 
 from PySide6.QtWidgets import (
     QApplication, QWidget, QDialog, QLabel, QPushButton, QVBoxLayout, QHBoxLayout,
@@ -17,15 +18,24 @@ from bodycam_manager import (
     normalize_hotkey_str, format_hotkey_display, format_duration_hms
 )
 from bodycam_requests import (
-    check_recorder_process, detect_active_recording_status, is_gta_game_running,
-    parse_german_datetime_from_text,
+    check_recorder_process, detect_active_recording_status, get_cached_recording_status,
+    is_gta_game_running, parse_german_datetime_from_text,
     analyze_bodycam_request, open_video_at_offset, cut_video_clip_ffmpeg,
     find_ffmpeg, build_proof_message_text, send_bodycam_proof_to_discord,
     extract_discord_channel_id
 )
 
 
+_DOT_ICON_CACHE = {}
+_THUMBNAIL_CACHE = {}
+_THUMBNAIL_CACHE_MAX = 120
+
+
 def _create_dot_icon(hex_color, size=9):
+    key = (str(hex_color), int(size))
+    cached = _DOT_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -34,7 +44,33 @@ def _create_dot_icon(hex_color, size=9):
     p.setPen(Qt.NoPen)
     p.drawEllipse(1, 1, size - 2, size - 2)
     p.end()
-    return QIcon(pix)
+    icon = QIcon(pix)
+    _DOT_ICON_CACHE[key] = icon
+    return icon
+
+
+def _get_cached_thumbnail(filepath, width=280, height=134):
+    if not filepath or not os.path.isfile(filepath):
+        return None
+    try:
+        mtime = os.path.getmtime(filepath)
+    except Exception:
+        mtime = 0
+    key = (filepath, mtime, width, height)
+    cached = _THUMBNAIL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pix = QPixmap(filepath)
+    if pix.isNull():
+        return None
+    scaled = pix.scaled(width, height, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    if len(_THUMBNAIL_CACHE) >= _THUMBNAIL_CACHE_MAX:
+        try:
+            _THUMBNAIL_CACHE.pop(next(iter(_THUMBNAIL_CACHE)))
+        except Exception:
+            _THUMBNAIL_CACHE.clear()
+    _THUMBNAIL_CACHE[key] = scaled
+    return scaled
 
 
 def _copy_image_file_to_clipboard(filepath):
@@ -208,6 +244,7 @@ class BodycamRecHUD(QWidget):
         self._last_gta_check_t = 0.0
         self._gta_running = False
         self._gta_closed_since = 0.0
+        self._bg_probe_running = False
         self._init_ui()
 
         self._tick_timer = QTimer(self)
@@ -302,6 +339,29 @@ class BodycamRecHUD(QWidget):
         except Exception:
             pass
 
+    def _schedule_bg_probe(self, bcfg, check_rec=True):
+        if self._bg_probe_running:
+            return
+        self._bg_probe_running = True
+        proc_spec = bcfg.get("recorder_process", "")
+        preset = bcfg.get("recorder_preset", "")
+        vdir = bcfg.get("video_dir", "")
+        only_gta = bool(bcfg.get("only_when_gta_running", True))
+
+        def _worker():
+            try:
+                gta_on = is_gta_game_running(max_age=0.9)
+                self._gta_running = gta_on
+                if check_rec and (not only_gta or gta_on):
+                    info = detect_active_recording_status(proc_spec, preset, video_dir=vdir, max_age=0.9)
+                    self._last_rec_probe_info = info
+            except Exception:
+                pass
+            finally:
+                self._bg_probe_running = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def refresh_state(self, force_probe=False):
         import time as _t
         now_t = _t.time()
@@ -311,13 +371,12 @@ class BodycamRecHUD(QWidget):
         st = self.controller.store.get_shift_state()
         active = bool(st.get("active", False))
 
-        # Jede Sekunde (<= 1s) prüfen, ob GrandRP / GTA V läuft
-        if force_probe or (now_t - self._last_gta_check_t >= 0.95):
+        # Hintergrund-Thread für GTA- & Recorder-Check -> blockiert NIEMALS den Qt-UI-Thread (F12 bleibt 0ms flüssig!)
+        need_probe = force_probe or (now_t - self._last_gta_check_t >= 1.0)
+        if need_probe:
             self._last_gta_check_t = now_t
-            try:
-                self._gta_running = is_gta_game_running()
-            except Exception:
-                self._gta_running = False
+            self._last_rec_probe_t = now_t
+            self._schedule_bg_probe(bcfg, check_rec=bool(bcfg.get("check_recorder_running", True)))
 
         # AUTO-STOPP: Wenn GrandRP / GTA V geschlossen wurde, Bodycam-Schicht automatisch beenden!
         # Verhindert 22-Stunden-Geisteraufnahmen nach Spielende oder PC-Neustart.
@@ -356,18 +415,6 @@ class BodycamRecHUD(QWidget):
             if self.isVisible():
                 self.hide()
             return
-
-        # Jede Sekunde (<= 1s) echten Aufnahmestatus prüfen -> blitzschnelle Medal/OBS-Reaktion!
-        if bcfg.get("check_recorder_running", True) and (force_probe or (now_t - self._last_rec_probe_t >= 0.95)):
-            self._last_rec_probe_t = now_t
-            try:
-                self._last_rec_probe_info = detect_active_recording_status(
-                    bcfg.get("recorder_process", ""),
-                    bcfg.get("recorder_preset", ""),
-                    video_dir=bcfg.get("video_dir", "")
-                )
-            except Exception:
-                self._last_rec_probe_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
 
         p_state = self._last_rec_probe_info.get("state", "unknown")
         p_prog = self._last_rec_probe_info.get("program_label", "Aufnahme")
@@ -1066,9 +1113,9 @@ class BodycamScreenshotCard(QFrame):
             font-size: 11px;
         """)
         if os.path.isfile(self.filepath):
-            pix = QPixmap(self.filepath)
-            if not pix.isNull():
-                self.thumb.setPixmap(pix.scaled(280, 134, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            thumb_pix = _get_cached_thumbnail(self.filepath, 280, 134)
+            if thumb_pix is not None and not thumb_pix.isNull():
+                self.thumb.setPixmap(thumb_pix)
             else:
                 self.thumb.setText("Vorschau nicht verfügbar")
         else:
@@ -1213,6 +1260,7 @@ class BodycamTabWidget(QWidget):
     triggerMacroRequested = Signal(str)
     openSettingsRequested = Signal()
     openRequestDialogRequested = Signal()
+    _recStatusReady = Signal(object)
 
     def __init__(self, controller, theme_data, parent=None):
         super().__init__(parent)
@@ -1226,18 +1274,22 @@ class BodycamTabWidget(QWidget):
         self._action_macro_labels = {}
         self._action_cards = {}
         self._filtered_entries = []
+        self._last_layout_bucket = None
+        self._last_gallery_sig = None
+        self._status_probe_running = False
+        self._recStatusReady.connect(self._apply_status_ui)
 
         self._init_ui()
-        self.refresh_all()
+        self.refresh_all(use_cache=True)
 
-        # Live-Status-Timer (aktualisiert REC-Laufzeit & Medal/OBS-Aufnahmestatus jede Sekunde wenn sichtbar)
+        # Live-Status-Timer (aktualisiert REC-Laufzeit & Medal/OBS-Aufnahmestatus jede Sekunde non-blocking wenn sichtbar)
         self._live_timer = QTimer(self)
         self._live_timer.timeout.connect(self._on_live_status_tick)
         self._live_timer.start(1000)
 
     def _on_live_status_tick(self):
         if self.isVisible():
-            self.refresh_status()
+            self.refresh_status_async()
 
     def _init_ui(self):
         t = self.t
@@ -1519,19 +1571,31 @@ class BodycamTabWidget(QWidget):
         self.gallery_container.setStyleSheet(f"background-color: {t['bg']}; border: none;")
 
         self._refresh_filter_styles()
-        self.refresh_gallery()
+        self.refresh_gallery(force=True)
 
     def update_layout_for_width(self, width):
         # Responsive Aktionskarten + Galerie-Spalten passend zu 25%-100% F12-Skalierung
         if width < 620:
             action_cols = 1
             gal_cols = 1
+            search_w = 140
+        elif width < 920:
+            action_cols = 2
+            gal_cols = 2
+            search_w = 190
         elif width < 980:
             action_cols = 2
             gal_cols = 2
+            search_w = 250
         else:
             action_cols = 4
             gal_cols = 3
+            search_w = 250
+
+        bucket = (action_cols, gal_cols, search_w)
+        if bucket == self._last_layout_bucket:
+            return
+        self._last_layout_bucket = bucket
 
         # Re-layout action cards
         for idx, ak in enumerate(BODYCAM_ACTION_ORDER):
@@ -1539,16 +1603,11 @@ class BodycamTabWidget(QWidget):
             self.actions_grid.removeWidget(card)
             self.actions_grid.addWidget(card, idx // action_cols, idx % action_cols)
 
-        if width < 620:
-            self.search_input.setFixedWidth(140)
-        elif width < 920:
-            self.search_input.setFixedWidth(190)
-        else:
-            self.search_input.setFixedWidth(250)
+        self.search_input.setFixedWidth(search_w)
 
         if gal_cols != self.current_cols:
             self.current_cols = gal_cols
-            self.refresh_gallery()
+            self.refresh_gallery(force=True)
 
     def set_filter(self, filter_key):
         self.current_filter = filter_key
@@ -1610,7 +1669,54 @@ class BodycamTabWidget(QWidget):
             self._action_macro_labels[ak].setText(preview)
             self._action_macro_labels[ak].setToolTip("\n".join(lines))
 
-    def refresh_status(self):
+    def refresh_status_async(self):
+        if self._status_probe_running:
+            return
+        bcfg = self.controller.get_bodycam_cfg()
+        if not bcfg.get("check_recorder_running", True):
+            self._apply_status_ui({"state": "disabled"})
+            return
+        self._status_probe_running = True
+        proc_spec = bcfg.get("recorder_process", "")
+        preset = bcfg.get("recorder_preset", "")
+        vdir = bcfg.get("video_dir", "")
+
+        def _worker():
+            try:
+                rec_info = detect_active_recording_status(proc_spec, preset, video_dir=vdir, max_age=0.9)
+            except Exception:
+                rec_info = {"state": "unknown", "program_label": "Aufnahme", "captured_app": "", "detail": ""}
+            finally:
+                self._status_probe_running = False
+            try:
+                self._recStatusReady.emit(rec_info)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def refresh_status(self, use_cache=True):
+        bcfg = self.controller.get_bodycam_cfg()
+        if bcfg.get("check_recorder_running", True):
+            if use_cache:
+                rec_info = get_cached_recording_status(
+                    bcfg.get("recorder_process", ""),
+                    bcfg.get("recorder_preset", ""),
+                    video_dir=bcfg.get("video_dir", "")
+                )
+            else:
+                rec_info = detect_active_recording_status(
+                    bcfg.get("recorder_process", ""),
+                    bcfg.get("recorder_preset", ""),
+                    video_dir=bcfg.get("video_dir", "")
+                )
+        else:
+            rec_info = {"state": "disabled"}
+        self._apply_status_ui(rec_info)
+
+    def _apply_status_ui(self, rec_info):
+        rec_info = rec_info or {"state": "disabled"}
+        bcfg = self.controller.get_bodycam_cfg()
         st = self.store.get_shift_state()
         active = bool(st.get("active", False))
         if active:
@@ -1631,14 +1737,7 @@ class BodycamTabWidget(QWidget):
             self.status_sub.setText(f"Dienst-Aufnahme läuft seit {ts}{extra}" if ts else "Aufnahme läuft")
         else:
             _, ts = self.store.get_bodycam_status()
-            bcfg_tmp = self.controller.get_bodycam_cfg()
-            rec_tmp = detect_active_recording_status(
-                bcfg_tmp.get("recorder_process", ""),
-                bcfg_tmp.get("recorder_preset", ""),
-                video_dir=bcfg_tmp.get("video_dir", "")
-            ) if bcfg_tmp.get("check_recorder_running", True) else {"state": "disabled"}
-
-            if rec_tmp.get("state") == "recording" or getattr(self.controller, "manual_rec_active", False):
+            if rec_info.get("state") == "recording" or getattr(self.controller, "manual_rec_active", False):
                 self.status_pill.setText("● AUFNAHME LÄUFT")
                 self.status_pill.setStyleSheet("""
                     background-color: rgba(75, 212, 163, 0.14);
@@ -1649,8 +1748,8 @@ class BodycamTabWidget(QWidget):
                     font-size: 11px;
                     font-weight: 800;
                 """)
-                hk_s = format_hotkey_display(bcfg_tmp.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
-                det = "Aufnahme über Aufnahme-Taste gestartet" if getattr(self.controller, "manual_rec_active", False) else rec_tmp.get('detail', 'Aufnahme aktiv')
+                hk_s = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+                det = "Aufnahme über Aufnahme-Taste gestartet" if getattr(self.controller, "manual_rec_active", False) else rec_info.get('detail', 'Aufnahme aktiv')
                 self.status_sub.setText(f"{det} · Dienstbeginn-Makros: {hk_s}")
             else:
                 self.status_pill.setText("● BODYCAM INAKTIV")
@@ -1669,14 +1768,8 @@ class BodycamTabWidget(QWidget):
                 else:
                     self.status_sub.setText(f"Zuletzt beendet: {ts}" if ts else "Noch nicht gestartet")
 
-        # Echter 3-Stufen-Aufnahmestatus prüfen (Medal capturing / OBS Recording Start / aktive Datei)
-        bcfg = self.controller.get_bodycam_cfg()
+        # Echter 3-Stufen-Aufnahmestatus anzeigen (einmal abgefragt, kein Doppel-Scan!)
         if bcfg.get("check_recorder_running", True):
-            rec_info = detect_active_recording_status(
-                bcfg.get("recorder_process", ""),
-                bcfg.get("recorder_preset", ""),
-                video_dir=bcfg.get("video_dir", "")
-            )
             st_code = rec_info.get("state")
             prog = rec_info.get("program_label", "Aufnahme")
             self.recorder_pill.setToolTip(rec_info.get("detail", ""))
@@ -1762,51 +1855,69 @@ class BodycamTabWidget(QWidget):
         self.btn_copy_timeline.setText("Timeline kopiert ✓")
         QTimer.singleShot(1800, lambda: self.btn_copy_timeline.setText("Schicht-Timeline"))
 
-    def refresh_all(self):
+    def refresh_all(self, use_cache=True):
         self.refresh_action_metadata()
-        self.refresh_status()
+        self.refresh_status(use_cache=use_cache)
         self._refresh_filter_styles()
         self.refresh_gallery()
 
-    def refresh_gallery(self):
-        while self.gallery_grid.count():
-            item = self.gallery_grid.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-
+    def refresh_gallery(self, force=False):
         query = self.search_input.text().strip() if hasattr(self, "search_input") else ""
         entries = self.store.list_entries(action_filter=self.current_filter, search_query=query)
+        sig = (
+            self.current_filter,
+            query,
+            self.current_cols,
+            id(self.t),
+            tuple(
+                (e.get("id"), e.get("action_key"), e.get("note"), e.get("display_time"), e.get("video_timestamp"))
+                for e in entries
+            )
+        )
+        if not force and sig == self._last_gallery_sig:
+            self._filtered_entries = entries
+            return
+        self._last_gallery_sig = sig
         self._filtered_entries = entries
 
-        if not entries:
-            bcfg = self.controller.get_bodycam_cfg()
-            hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
-            hk_save = format_hotkey_display(bcfg.get("hotkeys", {}).get("situation", "alt+2"))
-            empty = QLabel(
-                f"<div style='text-align:center; padding: 36px 20px;'>"
-                f"<div style='font-size: 14px; font-weight: 700; color: #d4d4d8; margin-bottom: 8px;'>Keine Bodycam-Screenshots vorhanden</div>"
-                f"<div style='font-size: 12px; color: #71717a;'>"
-                f"Drücke ingame <b style='color:#4bd4a3;'>{hk_start}</b> bei Dienstbeginn oder "
-                f"<b style='color:#5ea2ef;'>{hk_save}</b> nach einer Situation.<br>"
-                f"Makros werden automatisch in den Chat gesendet und der Nachweis-Screenshot landet direkt hier."
-                f"</div></div>"
-            )
-            empty.setAlignment(Qt.AlignCenter)
-            self.gallery_grid.addWidget(empty, 0, 0, 1, max(1, self.current_cols))
-            return
+        self.gallery_container.setUpdatesEnabled(False)
+        try:
+            while self.gallery_grid.count():
+                item = self.gallery_grid.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
 
-        cols = max(1, self.current_cols)
-        for idx, entry in enumerate(entries):
-            fpath = self.store.get_filepath(entry)
-            card = BodycamScreenshotCard(entry, fpath, self.t)
-            card.openRequested.connect(self._open_preview_by_id)
-            card.copyRequested.connect(self._copy_entry_by_id)
-            card.noteRequested.connect(self._edit_note_by_id)
-            card.deleteRequested.connect(self._delete_entry_by_id)
-            self.gallery_grid.addWidget(card, idx // cols, idx % cols)
+            if not entries:
+                bcfg = self.controller.get_bodycam_cfg()
+                hk_start = format_hotkey_display(bcfg.get("hotkeys", {}).get("dienstbeginn", "alt+1"))
+                hk_save = format_hotkey_display(bcfg.get("hotkeys", {}).get("situation", "alt+2"))
+                empty = QLabel(
+                    f"<div style='text-align:center; padding: 36px 20px;'>"
+                    f"<div style='font-size: 14px; font-weight: 700; color: #d4d4d8; margin-bottom: 8px;'>Keine Bodycam-Screenshots vorhanden</div>"
+                    f"<div style='font-size: 12px; color: #71717a;'>"
+                    f"Drücke ingame <b style='color:#4bd4a3;'>{hk_start}</b> bei Dienstbeginn oder "
+                    f"<b style='color:#5ea2ef;'>{hk_save}</b> nach einer Situation.<br>"
+                    f"Makros werden automatisch in den Chat gesendet und der Nachweis-Screenshot landet direkt hier."
+                    f"</div></div>"
+                )
+                empty.setAlignment(Qt.AlignCenter)
+                self.gallery_grid.addWidget(empty, 0, 0, 1, max(1, self.current_cols))
+                return
+
+            cols = max(1, self.current_cols)
+            for idx, entry in enumerate(entries):
+                fpath = self.store.get_filepath(entry)
+                card = BodycamScreenshotCard(entry, fpath, self.t)
+                card.openRequested.connect(self._open_preview_by_id)
+                card.copyRequested.connect(self._copy_entry_by_id)
+                card.noteRequested.connect(self._edit_note_by_id)
+                card.deleteRequested.connect(self._delete_entry_by_id)
+                self.gallery_grid.addWidget(card, idx // cols, idx % cols)
+        finally:
+            self.gallery_container.setUpdatesEnabled(True)
 
     def _find_entry(self, entry_id):
         for idx, e in enumerate(self._filtered_entries):

@@ -1,7 +1,6 @@
 build/
 dist/
 dist_lean/
-rust_app/target/
 __pycache__/
 *.log
 *.tmp

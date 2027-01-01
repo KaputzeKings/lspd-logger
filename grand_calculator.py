@@ -36,18 +36,27 @@ def find_data_file(filename):
             return c
     return None
 
+_CUSTOM_FONTS_RESULT = None
+_DOT_PIXMAP_CACHE = {}
+
+
 def init_custom_fonts(app=None):
+    global _CUSTOM_FONTS_RESULT
+    if _CUSTOM_FONTS_RESULT is not None:
+        return _CUSTOM_FONTS_RESULT
     font_path = find_data_file("InterVariable.ttf")
     loaded = False
     if font_path and os.path.exists(font_path):
         font_id = QFontDatabase.addApplicationFont(font_path)
         if font_id >= 0:
             loaded = True
+    family = "Inter" if loaded else "Segoe UI Variable Text"
     if app:
-        font = QFont("Inter" if loaded else "Segoe UI Variable Text", 10)
+        font = QFont(family, 10)
         font.setStyleStrategy(QFont.PreferAntialias)
         app.setFont(font)
-    return "Inter" if loaded else "Segoe UI Variable Text"
+    _CUSTOM_FONTS_RESULT = family
+    return family
 
 def ensure_switch_assets():
     if getattr(sys, 'frozen', False):
@@ -83,6 +92,10 @@ def ensure_switch_assets():
     return paths
 
 def create_dot_pixmap(color_hex, size=8):
+    key = (str(color_hex), int(size))
+    cached = _DOT_PIXMAP_CACHE.get(key)
+    if cached is not None:
+        return cached
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -91,6 +104,7 @@ def create_dot_pixmap(color_hex, size=8):
     p.setPen(Qt.NoPen)
     p.drawEllipse(0, 0, size, size)
     p.end()
+    _DOT_PIXMAP_CACHE[key] = pix
     return pix
 
 def create_dot_icon(color_hex, size=8):
@@ -428,21 +442,21 @@ class OffenseCard(QFrame):
         stars_container.setSpacing(4)
 
         if self.wanteds == 0 and self.voluntary_w == 0:
-            lbl_none = QLabel("<span style='color: #64748b; font-size: 12px; font-weight: bold;'>-</span>")
-            lbl_none.setStyleSheet("background: transparent;")
+            lbl_none = QLabel("-")
+            lbl_none.setStyleSheet("color: #64748b; font-size: 12px; font-weight: bold; background: transparent;")
             stars_container.addWidget(lbl_none)
         else:
             # Mandatory gold stars
             if self.wanteds > 0:
-                stars_gold = "★ " * self.wanteds
-                lbl_gold = QLabel(f"<span style='color: #ffcc00; font-size: 13px; font-weight: bold;'>{stars_gold.strip()}</span>")
-                lbl_gold.setStyleSheet("background: transparent;")
+                stars_gold = ("★ " * self.wanteds).strip()
+                lbl_gold = QLabel(stars_gold)
+                lbl_gold.setStyleSheet("color: #ffcc00; font-size: 13px; font-weight: bold; background: transparent;")
                 stars_container.addWidget(lbl_gold)
 
             # Voluntary gray wanteds selector
             if self.voluntary_w > 0:
-                lbl_vol = QLabel("<span style='color: #94a3b8; font-size: 10px; margin-left: 2px;'>Grau:</span>")
-                lbl_vol.setStyleSheet("background: transparent;")
+                lbl_vol = QLabel("Grau:")
+                lbl_vol.setStyleSheet("color: #94a3b8; font-size: 10px; margin-left: 2px; background: transparent;")
                 stars_container.addWidget(lbl_vol)
 
                 for count in range(self.voluntary_w + 1):
@@ -481,24 +495,18 @@ class OffenseCard(QFrame):
         # Fine Display (Grandkasten Clean Green text, NO dark background box)
         fine_str = f"${self.fine:,.0f}".replace(",", ".")
         self.lbl_fine = QLabel(fine_str)
-        self.lbl_fine.setStyleSheet(f"""
-            color: {t.get('money', '#22c55e')};
-            background: transparent;
-            border: none;
-            font-size: 13px;
-            font-weight: 900;
-        """)
+        self.lbl_fine.setStyleSheet(f"color: {t.get('money', '#22c55e')}; background: transparent; border: none; font-size: 13px; font-weight: 900;")
         row3.addWidget(self.lbl_fine)
 
         c_lay.addLayout(row3)
-        self.apply_style(False)
+        self._apply_card_frame_style(False)
 
     def toggle_star(self):
         self.is_starred = not self.is_starred
         color = "#eab308" if self.is_starred else "#475569"
         self.btn_star.setStyleSheet(f"background: transparent; border: none; color: {color}; font-size: 14px; padding: 0;")
 
-    def apply_style(self, selected):
+    def _apply_card_frame_style(self, selected):
         self.is_selected = selected
         t = self.get_theme()
         active_border = t.get('card_active_border', '#8b5cf6')
@@ -517,8 +525,6 @@ class OffenseCard(QFrame):
             if hasattr(self, 'lbl_check'):
                 self.lbl_check.setStyleSheet(f"color: {active_border}; font-size: 13px; font-weight: 900; background: transparent;")
                 self.lbl_check.setVisible(True)
-            if hasattr(self, 'lbl_id'):
-                self.lbl_id.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 700; background: transparent;")
         else:
             self.setStyleSheet(f"""
                 QFrame#offenseCard, #offenseCard {{
@@ -533,9 +539,12 @@ class OffenseCard(QFrame):
             """)
             if hasattr(self, 'lbl_check'):
                 self.lbl_check.setVisible(False)
-            if hasattr(self, 'lbl_id'):
-                self.lbl_id.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 700; background: transparent;")
 
+    def apply_style(self, selected):
+        self._apply_card_frame_style(selected)
+        t = self.get_theme()
+        if hasattr(self, 'lbl_id'):
+            self.lbl_id.setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 700; background: transparent;")
         if hasattr(self, 'lbl_fine'):
             self.lbl_fine.setStyleSheet(f"color: {t.get('money', '#22c55e')}; background: transparent; border: none; font-size: 13px; font-weight: 900;")
         if hasattr(self, 'lbl_name'):
@@ -887,6 +896,10 @@ class GrandCalculatorOverlay(QWidget):
         self.current_category = "Alle"
         self.search_term = ""
         self.cards_by_key = {}
+        self._last_geo_key = None
+        self._last_grid_cols = None
+        self._bodycam_dirty = True
+        self._prewarmed = False
 
         # Theme Initialization
         initial_theme = theme_name or "Ember Dark (Velvet Obsidian)"
@@ -958,6 +971,10 @@ class GrandCalculatorOverlay(QWidget):
 
         x = avail_x + (avail_w - w) // 2
         y = avail_y + (avail_h - h) // 2
+        geo_key = (x, y, w, h)
+        if geo_key == self._last_geo_key and self.geometry().width() == w and self.geometry().height() == h:
+            return
+        self._last_geo_key = geo_key
         self.setGeometry(x, y, w, h)
 
     def get_grid_columns(self):
@@ -976,7 +993,9 @@ class GrandCalculatorOverlay(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'offenses_grid') and hasattr(self, 'all_card_items'):
-            self.filter_offenses()
+            cols = self.get_grid_columns()
+            if cols != self._last_grid_cols:
+                self.filter_offenses()
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             self.bodycam_tab.update_layout_for_width(self.width())
 
@@ -1234,6 +1253,7 @@ class GrandCalculatorOverlay(QWidget):
         self.setup_bussgeld_tab()
         self.setup_tow_tab()
         self.setup_prompter_tab()
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
     # --- TAB 1: BUßGELD & WANTEDS RECHNER ---
     def setup_bussgeld_tab(self):
@@ -1680,9 +1700,12 @@ class GrandCalculatorOverlay(QWidget):
         self.cards_by_key = {}
         self.all_card_items = []
         for cat, items in self.db.items():
+            cat_lower = cat.lower()
             for item in items:
                 key = make_item_key(item)
                 card = OffenseCard(item, self, category=cat)
+                card._cat_lower = cat_lower
+                card._search_blob = normalize_search_text(f"{card.item_id} {card.name} {card.info} {cat}")
                 self.cards_by_key[key] = card
                 self.all_card_items.append((cat, item, card))
 
@@ -1702,61 +1725,70 @@ class GrandCalculatorOverlay(QWidget):
         is_searching = bool(q_words)
 
         matched_cards = []
-
-        for cat, item, card in self.all_card_items:
-            cat_lower = cat.lower()
-
-            cat_matches = True
-            # When actively searching, search GLOBALLY across all categories so nothing gets hidden!
-            if not is_searching and self.current_category != "Alle":
-                if "integrität" in cur_cat:
-                    cat_matches = "integrität" in cat_lower
-                elif "wirtschaft" in cur_cat:
-                    cat_matches = "wirtschaft" in cat_lower
-                elif "beamte" in cur_cat:
-                    cat_matches = "beamten" in cat_lower
-                else:
-                    cat_matches = cur_cat in cat_lower
-
-            if not cat_matches:
-                card.setVisible(False)
-                continue
-
-            if is_searching:
-                haystack = normalize_search_text(f"{card.item_id} {card.name} {card.info} {cat}")
-                # Match if all typed words are found anywhere in ID, Name, Info or Category
-                match = all(w in haystack for w in q_words)
-                if match:
-                    card.setVisible(True)
-                    matched_cards.append(card)
-                else:
-                    card.setVisible(False)
-            else:
-                card.setVisible(True)
-                matched_cards.append(card)
-
-        # Clear existing items from grid
-        while self.offenses_grid.count():
-            self.offenses_grid.takeAt(0)
-
-        # Repopulate matched cards with dynamic columns (Grandkasten layout)
         cols = self.get_grid_columns()
-        for idx, card in enumerate(matched_cards):
-            r = idx // cols
-            c = idx % cols
-            self.offenses_grid.addWidget(card, r, c)
+        self._last_grid_cols = cols
 
-        if hasattr(self, 'lbl_no_results'):
-            if is_searching and len(matched_cards) == 0:
-                self.lbl_no_results.setText(f"Keine Straftaten für \"{raw_q}\" gefunden.\nÜberprüfe Stichwort oder Paragraph.")
-                self.offenses_grid.addWidget(self.lbl_no_results, 0, 0, 1, cols)
-                self.lbl_no_results.setVisible(True)
-            else:
-                self.lbl_no_results.setVisible(False)
+        self.offenses_container.setUpdatesEnabled(False)
+        try:
+            for cat, item, card in self.all_card_items:
+                cat_lower = getattr(card, '_cat_lower', cat.lower())
 
-        # Push items neatly to top if fewer items
-        if matched_cards:
-            self.offenses_grid.setRowStretch((len(matched_cards) - 1) // cols + 1, 1)
+                cat_matches = True
+                # When actively searching, search GLOBALLY across all categories so nothing gets hidden!
+                if not is_searching and self.current_category != "Alle":
+                    if "integrität" in cur_cat:
+                        cat_matches = "integrität" in cat_lower
+                    elif "wirtschaft" in cur_cat:
+                        cat_matches = "wirtschaft" in cat_lower
+                    elif "beamte" in cur_cat:
+                        cat_matches = "beamten" in cat_lower
+                    else:
+                        cat_matches = cur_cat in cat_lower
+
+                if not cat_matches:
+                    if not card.isHidden():
+                        card.setVisible(False)
+                    continue
+
+                if is_searching:
+                    haystack = getattr(card, '_search_blob', '')
+                    # Match if all typed words are found anywhere in ID, Name, Info or Category
+                    match = all(w in haystack for w in q_words)
+                    if match:
+                        if card.isHidden():
+                            card.setVisible(True)
+                        matched_cards.append(card)
+                    else:
+                        if not card.isHidden():
+                            card.setVisible(False)
+                else:
+                    if card.isHidden():
+                        card.setVisible(True)
+                    matched_cards.append(card)
+
+            # Clear existing items from grid
+            while self.offenses_grid.count():
+                self.offenses_grid.takeAt(0)
+
+            # Repopulate matched cards with dynamic columns (Grandkasten layout)
+            for idx, card in enumerate(matched_cards):
+                r = idx // cols
+                c = idx % cols
+                self.offenses_grid.addWidget(card, r, c)
+
+            if hasattr(self, 'lbl_no_results'):
+                if is_searching and len(matched_cards) == 0:
+                    self.lbl_no_results.setText(f"Keine Straftaten für \"{raw_q}\" gefunden.\nÜberprüfe Stichwort oder Paragraph.")
+                    self.offenses_grid.addWidget(self.lbl_no_results, 0, 0, 1, cols)
+                    self.lbl_no_results.setVisible(True)
+                else:
+                    self.lbl_no_results.setVisible(False)
+
+            # Push items neatly to top if fewer items
+            if matched_cards:
+                self.offenses_grid.setRowStretch((len(matched_cards) - 1) // cols + 1, 1)
+        finally:
+            self.offenses_container.setUpdatesEnabled(True)
 
     def filter_category(self, cat_name):
         self.current_category = cat_name
@@ -3227,6 +3259,33 @@ class GrandCalculatorOverlay(QWidget):
         """)
         self.setFont(QFont(self.ui_font_family, 10))
 
+    def prewarm(self):
+        """
+        Wärmt QSS-Stylesheets, Fonts, Layouts & 104 Straftat-Karten einmalig unsichtbar
+        im Hintergrund nach dem App-Start vor (kein Bildschirm-Flackern!), damit selbst
+        der ALLERERSTE F12-Druck sofort ohne Verzögerung aufgeht.
+        """
+        if self._prewarmed or self.isVisible():
+            return
+        self._prewarmed = True
+        try:
+            self.resize_to_screen()
+            self.ensurePolished()
+            if self.layout():
+                self.layout().activate()
+            # Offscreen-Render kompiliert alle QSS-Regeln & Layouts ohne Fenster anzuzeigen
+            self.grab()
+        except Exception:
+            pass
+
+    def _on_tab_changed(self, idx):
+        if self.bodycam_tab is not None and self.tabs.widget(idx) is self.bodycam_tab:
+            self.bodycam_tab.update_layout_for_width(self.width())
+            if self._bodycam_dirty:
+                self._bodycam_dirty = False
+                self.bodycam_tab.refresh_all(use_cache=True)
+            QTimer.singleShot(20, self.bodycam_tab.refresh_status_async)
+
     def _on_bodycam_ui_action(self, action_key):
         # F12-Fenster sofort ausblenden, damit GTA/FiveM den Fokus für das Chat-Makro zurückbekommt
         if self.isVisible():
@@ -3235,11 +3294,22 @@ class GrandCalculatorOverlay(QWidget):
 
     def refresh_bodycam_gallery(self):
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
-            self.bodycam_tab.refresh_all()
+            if self.isVisible() and self.tabs.currentWidget() is self.bodycam_tab:
+                self._bodycam_dirty = False
+                self.bodycam_tab.refresh_all(use_cache=True)
+            else:
+                self._bodycam_dirty = True
 
     def set_pending_bodycam_requests(self, count):
         if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             self.bodycam_tab.set_pending_requests_count(count)
+
+    def _instant_show(self):
+        self._is_animating_close = False
+        self.setWindowOpacity(1.0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def show_bodycam_gallery(self, toggle=False):
         if not hasattr(self, 'bodycam_tab') or self.bodycam_tab is None:
@@ -3250,20 +3320,19 @@ class GrandCalculatorOverlay(QWidget):
         if toggle and self.isVisible() and not getattr(self, '_is_animating_close', False) and self.tabs.currentIndex() == bodycam_idx:
             self.animate_close()
             return
+        self.resize_to_screen()
         self.tabs.setCurrentIndex(bodycam_idx)
-        self.bodycam_tab.refresh_all()
-        if not self.isVisible() or getattr(self, '_is_animating_close', False):
-            self.resize_to_screen()
-            self._normal_pos = self.pos()
-            WindowAnimator.animate_open(self, target_opacity=1.0, duration=190, slide_distance=14)
-        else:
-            self.raise_()
-            self.activateWindow()
         self.bodycam_tab.update_layout_for_width(self.width())
+        self._bodycam_dirty = False
+        self.bodycam_tab.refresh_all(use_cache=True)
+        self._instant_show()
+        QTimer.singleShot(20, self.bodycam_tab.refresh_status_async)
 
     # --- KEY & EVENT HANDLERS ---
     def animate_close(self, on_finished=None):
-        WindowAnimator.animate_close(self, on_finished=on_finished or self.hide, duration=140, slide_distance=10)
+        self._is_animating_close = False
+        cb = on_finished or self.hide
+        cb()
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() in (Qt.Key_Escape, Qt.Key_F12):
@@ -3292,14 +3361,18 @@ class GrandCalculatorOverlay(QWidget):
 
     def show_overlay(self):
         self.resize_to_screen()
-        self._normal_pos = self.pos()
         if getattr(self, 'org_mode', 'LSPD') == 'GOV' and hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
             bc_idx = self.tabs.indexOf(self.bodycam_tab)
-            if bc_idx >= 0:
+            if bc_idx >= 0 and self.tabs.currentIndex() != bc_idx:
                 self.tabs.setCurrentIndex(bc_idx)
-        if hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None:
-            self.bodycam_tab.refresh_all()
-            self.bodycam_tab.update_layout_for_width(self.width())
-        WindowAnimator.animate_open(self, target_opacity=1.0, duration=190, slide_distance=14)
-        if getattr(self, 'org_mode', 'LSPD') != 'GOV':
+
+        self._instant_show()
+
+        if getattr(self, 'org_mode', 'LSPD') != 'GOV' and self.tabs.currentWidget() is self.tab_bussgeld:
             self.search_input.setFocus()
+        elif hasattr(self, 'bodycam_tab') and self.bodycam_tab is not None and self.tabs.currentWidget() is self.bodycam_tab:
+            self.bodycam_tab.update_layout_for_width(self.width())
+            if self._bodycam_dirty:
+                self._bodycam_dirty = False
+                self.bodycam_tab.refresh_all(use_cache=True)
+            QTimer.singleShot(20, self.bodycam_tab.refresh_status_async)

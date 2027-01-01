@@ -48,7 +48,7 @@ from gov_manager import (
 from font_manager import load_bundled_fonts, get_verified_ui_fonts, format_qss_font_family
 from gov_paste_hud import GovLocalPasteHUD
 
-CURRENT_VERSION = "1.7.2"
+CURRENT_VERSION = "1.7.3"
 _BODYCAM_HOTKEYS_PAUSED = False
 DEFAULT_UPDATE_URL = "https://api.github.com/repos/KaputzeKings/lspd-logger/releases/latest"
 
@@ -4848,6 +4848,7 @@ def main():
 
     tray.setContextMenu(tray_menu)
     sync_org_mode_and_tray()
+    QTimer.singleShot(600, calc_overlay.prewarm)
     tray.show()
 
     mode_str = "GOV" if is_gov_mode() else "LSPD"

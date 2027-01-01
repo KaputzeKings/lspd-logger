@@ -6,6 +6,7 @@ import shutil
 import ctypes
 import datetime
 import subprocess
+import threading
 from ctypes import wintypes
 
 import requests
@@ -165,14 +166,29 @@ GTA_PROCESS_NAMES = (
 )
 
 
-def is_gta_game_running():
-    """Prüft blitzschnell, ob GrandRP (RAGEMP / GTA V) oder FiveM gerade wirklich läuft."""
+_GTA_CACHE_LOCK = threading.Lock()
+_GTA_CACHE = {"ts": 0.0, "val": False}
+
+
+def is_gta_game_running(max_age=1.2):
+    """Prüft blitzschnell (mit kurzem TTL-Cache), ob GrandRP (RAGEMP / GTA V) oder FiveM gerade wirklich läuft."""
+    now = time.monotonic()
+    with _GTA_CACHE_LOCK:
+        if max_age > 0 and (now - _GTA_CACHE["ts"]) < max_age:
+            return _GTA_CACHE["val"]
     running = list_running_process_names()
+    found = False
     for p in running:
         for kw in GTA_PROCESS_NAMES:
             if p == kw or p.startswith(kw):
-                return True
-    return False
+                found = True
+                break
+        if found:
+            break
+    with _GTA_CACHE_LOCK:
+        _GTA_CACHE["ts"] = time.monotonic()
+        _GTA_CACHE["val"] = found
+    return found
 
 
 def _get_medal_rpc_captured_app():
@@ -335,35 +351,95 @@ def _check_active_disk_recording(video_dir=""):
     return False, ""
 
 
-def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
+_REC_STATUS_CACHE_LOCK = threading.Lock()
+_REC_STATUS_CACHE = {}
+_REC_BG_REFRESHING = set()
+
+
+def get_cached_recording_status(process_spec, preset_name="", video_dir="", max_age=2.0):
     """
-    Echter 3-Stufen-Aufnahmestatus-Check:
+    Non-blocking Variante für die UI: Gibt sofort den zuletzt gecachten Status zurück (0 ms)
+    und aktualisiert im Hintergrund-Thread, falls der Cache abgelaufen ist.
+    """
+    key = (str(process_spec or ""), str(preset_name or ""), str(video_dir or ""))
+    now = time.monotonic()
+    cached = None
+    needs_refresh = False
+    with _REC_STATUS_CACHE_LOCK:
+        entry = _REC_STATUS_CACHE.get(key)
+        if entry is not None:
+            cached = dict(entry["val"])
+            if (now - entry["ts"]) >= max_age:
+                needs_refresh = True
+        else:
+            needs_refresh = True
+
+        if needs_refresh and key not in _REC_BG_REFRESHING:
+            _REC_BG_REFRESHING.add(key)
+            def _bg():
+                try:
+                    detect_active_recording_status(process_spec, preset_name, video_dir=video_dir, max_age=0.0)
+                finally:
+                    with _REC_STATUS_CACHE_LOCK:
+                        _REC_BG_REFRESHING.discard(key)
+            threading.Thread(target=_bg, daemon=True).start()
+
+    if cached is not None:
+        return cached
+    program_label = (preset_name or "Aufnahme").split(" ")[0]
+    return {
+        "state": "standby",
+        "process_running": True,
+        "is_recording": False,
+        "program_label": program_label,
+        "matched_process": "",
+        "captured_app": "",
+        "detail": f"{program_label} wird geprüft...",
+    }
+
+
+def detect_active_recording_status(process_spec, preset_name="", video_dir="", max_age=1.1):
+    """
+    Echter 3-Stufen-Aufnahmestatus-Check (mit kurzem TTL-Cache gegen Doppel-Scans):
       - 'recording': Programm läuft UND nimmt wirklich aktiv auf!
       - 'idle':      Programm ist offen, nimmt aber NICHT auf!
       - 'stopped':   Aufnahmeprogramm läuft gar nicht!
       - 'disabled':  Kein Prozess konfiguriert.
     """
+    key = (str(process_spec or ""), str(preset_name or ""), str(video_dir or ""))
+    now = time.monotonic()
+    if max_age > 0:
+        with _REC_STATUS_CACHE_LOCK:
+            entry = _REC_STATUS_CACHE.get(key)
+            if entry is not None and (now - entry["ts"]) < max_age:
+                return dict(entry["val"])
+
+    def _store_and_return(res):
+        with _REC_STATUS_CACHE_LOCK:
+            _REC_STATUS_CACHE[key] = {"ts": time.monotonic(), "val": dict(res)}
+        return res
+
     program_label = (preset_name or "Aufnahme").split(" ")[0]
     proc_ok, matched_proc, targets = check_recorder_process(process_spec, preset_name)
     if not targets:
-        return {
+        return _store_and_return({
             "state": "disabled",
             "process_running": True,
             "is_recording": False,
             "program_label": program_label,
             "matched_process": "",
             "detail": "Kein Aufnahmeprogramm konfiguriert",
-        }
+        })
 
     if not proc_ok:
-        return {
+        return _store_and_return({
             "state": "stopped",
             "process_running": False,
             "is_recording": False,
             "program_label": program_label,
             "matched_process": "",
             "detail": f"{program_label} läuft nicht ({', '.join(targets)})",
-        }
+        })
 
     # Programm läuft -> jetzt ECHTEN aktiven Aufnahmestatus prüfen!
     low_preset = (preset_name or "").lower()
@@ -373,7 +449,7 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
 
     if is_medal:
         m_state, detail, captured_app = _check_medal_recording_state(video_dir=video_dir)
-        return {
+        return _store_and_return({
             "state": m_state,
             "process_running": True,
             "is_recording": (m_state == "recording"),
@@ -381,7 +457,7 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
             "matched_process": matched_proc,
             "captured_app": captured_app,
             "detail": detail,
-        }
+        })
     elif is_obs:
         rec_on, detail, _ = _check_obs_recording_state(video_dir=video_dir)
     else:
@@ -389,7 +465,7 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
         if not rec_on:
             detail = f"{program_label} offen, keine aktive Aufnahme-Datei im Video-Ordner"
 
-    return {
+    return _store_and_return({
         "state": "recording" if rec_on else "idle",
         "process_running": True,
         "is_recording": bool(rec_on),
@@ -397,7 +473,7 @@ def detect_active_recording_status(process_spec, preset_name="", video_dir=""):
         "matched_process": matched_proc,
         "captured_app": "",
         "detail": detail,
-    }
+    })
 
 
 # =============================================================================
